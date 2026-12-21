@@ -1,5 +1,7 @@
 #define AppName "MarkdownConverter"
-#define AppVersion "1.0.0"
+#ifndef AppVersion
+#define AppVersion "0.1.0"
+#endif
 #define AppPublisher "MarkdownConverter contributors"
 #define AppExeName "MarkdownConverter.exe"
 
@@ -17,7 +19,7 @@ SetupIconFile=..\app_icon.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 LicenseFile=..\LICENSE
 
