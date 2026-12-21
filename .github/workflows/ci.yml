@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 jobs:
-  lint-and-package-check:
-    name: Lint and package check
+  lint-and-engine-tests:
+    name: Python lint and engine tests
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -23,5 +23,52 @@ jobs:
         run: python -m pip install -r requirements.txt ruff
       - name: Lint Python files
         run: ruff check .
-      - name: Check Python syntax
+      - name: Check legacy Python syntax
         run: python -m compileall -q markitdown_desktop.py make_icon.py
+      - name: Run engine CLI unit tests
+        run: python -m unittest discover -s engine -p "test_*.py" -v
+
+  frontend:
+    name: Frontend typecheck and build
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build frontend
+        run: npm run build
+      - name: Upload frontend dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-dist
+          path: app/dist
+
+  rust-backend:
+    name: Rust check and test
+    needs: frontend
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download frontend dist
+        uses: actions/download-artifact@v4
+        with:
+          name: app-dist
+          path: app/dist
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "app/src-tauri -> target"
+      - name: Cargo check
+        run: cargo check --manifest-path app/src-tauri/Cargo.toml
+      - name: Cargo test
+        run: cargo test --manifest-path app/src-tauri/Cargo.toml
