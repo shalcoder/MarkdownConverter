@@ -11,8 +11,8 @@ jobs:
   windows-installer:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: Install build dependencies
@@ -28,7 +28,8 @@ jobs:
         run: |
           $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
           if (-not $compiler) { $compilerPath = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' } else { $compilerPath = $compiler.Source }
-          & $compilerPath installer\windows.iss
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          & $compilerPath "/DAppVersion=$version" installer\windows.iss
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/MarkdownConverter-Setup.exe
