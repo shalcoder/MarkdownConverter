@@ -717,9 +717,10 @@ pub fn convert_pptx(path: &Path) -> Result<String, String> {
 
     let mut slides: Vec<(usize, String)> = archive
         .file_names()
-        .filter_map(|name| {
-            let num = parse_slide_number(name)?;
-            Some((num, name.to_string()))
+        .filter_map(|name_res| {
+            let name = name_res.ok()?;
+            let num = parse_slide_number(name.as_ref())?;
+            Some((num, name.into_owned()))
         })
         .collect();
     slides.sort_by_key(|(num, _)| *num);

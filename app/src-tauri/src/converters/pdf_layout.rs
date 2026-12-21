@@ -16,7 +16,7 @@ pub fn convert_pdf(path: &Path) -> Result<ConversionPayload, String> {
     let raw = fs::read(path).map_err(|e| format!("Failed to read PDF {}: {e}", path.display()))?;
     validate_pdf_bytes(&raw)?;
 
-    let mut doc = PdfDocument::open(path).map_err(|e| {
+    let doc = PdfDocument::open(path).map_err(|e| {
         let msg = e.to_string();
         let low = msg.to_ascii_lowercase();
         if low.contains("encrypt") || low.contains("password") {

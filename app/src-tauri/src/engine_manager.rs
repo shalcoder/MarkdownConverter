@@ -733,10 +733,11 @@ pub fn extract_zip_safely(archive_path: &Path, dest_dir: &Path) -> Result<(), St
             .by_index(i)
             .map_err(|e| format!("Failed to read zip entry #{i}: {e}"))?;
         let Some(rel_path) = entry.enclosed_name() else {
-            return Err(format!(
-                "Archive contains unsafe path entry: {}",
-                entry.name()
-            ));
+            let display_name = match entry.name() {
+                Ok(n) => n.into_owned(),
+                Err(_) => format!("<invalid entry #{i}>"),
+            };
+            return Err(format!("Archive contains unsafe path entry: {display_name}"));
         };
         let out_path = dest_dir.join(rel_path);
         if entry.is_dir() {
