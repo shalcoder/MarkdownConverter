@@ -1,0 +1,561 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import type {
+  BatchSummary,
+  ConversionJob,
+  ConversionProgressEvent,
+  ConversionResult,
+  DragDropPayload,
+  EngineId,
+  EngineInfo,
+  EngineProgressEvent,
+  ExportReportParams,
+  InstallEngineParams,
+  SetEnginePathParams,
+  StartConversionParams,
+  StorageInfo,
+} from "./types";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  const decimals = unitIndex === 0 ? 0 : value >= 100 ? 0 : 1;
+  return `${value.toFixed(decimals)} ${units[unitIndex]}`;
+}
+
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "0 ms";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(2)} s`;
+}
+
+export function getBaseName(filePath: string): string {
+  if (!filePath) return "";
+  const parts = filePath.split(/[\\/]/);
+  return parts[parts.length - 1] || filePath;
+}
+
+export function extractErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === "string") return err;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Browser preview mock state (only used outside the Tauri desktop shell)
+// ---------------------------------------------------------------------------
+
+const PREVIEW_CACHE_DIR = "AppData/Local/MarkdownConverter/engines";
+
+let previewEngines: EngineInfo[] = [
+  {
+    id: "rust-core",
+    name: "Built-in Rust core",
+    description:
+      "Instant native converter bundled directly in the desktop shell. Zero extra download.",
+    installed: true,
+    builtIn: true,
+    estimatedSizeMb: 0,
+    version: "1.0.0",
+    cachePath: null,
+    supportedExtensions: [".txt", ".csv", ".json", ".xml", ".html", ".docx", ".xlsx", ".pptx", ".pdf"],
+  },
+  {
+    id: "markitdown",
+    name: "Microsoft MarkItDown",
+    description:
+      "Optional Python engine for broad office, PDF, HTML, and structured document conversion.",
+    installed: false,
+    builtIn: false,
+    estimatedSizeMb: 180,
+    version: null,
+    cachePath: null,
+    supportedExtensions: [".docx", ".pptx", ".xlsx", ".pdf", ".html", ".csv", ".json", ".xml", ".epub", ".zip"],
+  },
+  {
+    id: "docling",
+    name: "Docling (advanced)",
+    description:
+      "Optional layout-aware Python engine with deep PDF structure, table, and OCR pipelines.",
+    installed: false,
+    builtIn: false,
+    estimatedSizeMb: 1200,
+    version: null,
+    cachePath: null,
+    supportedExtensions: [".pdf", ".docx", ".pptx", ".xlsx", ".html", ".png", ".jpg"],
+  },
+];
+
+let previewStorage: StorageInfo = {
+  installerTargetMb: "5–10 MB",
+  engineCacheDir: PREVIEW_CACHE_DIR,
+  engineCacheBytes: 0,
+  pythonAvailable: true,
+  pythonCommand: "python (preview)",
+};
+
+type PreviewListener<T> = (payload: T) => void;
+const previewEngineProgressListeners = new Set<PreviewListener<EngineProgressEvent>>();
+const previewConvProgressListeners = new Set<PreviewListener<ConversionProgressEvent>>();
+const previewConvResultListeners = new Set<PreviewListener<ConversionResult>>();
+const previewConvFinishedListeners = new Set<PreviewListener<BatchSummary>>();
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function buildPreviewJobs(inputs: string[]): ConversionJob[] {
+  const jobs: ConversionJob[] = [];
+  for (const input of inputs) {
+    const lower = input.toLowerCase();
+    if (lower.endsWith(".md")) continue;
+    const isFolder = !/\.[a-z0-9]{1,8}$/i.test(getBaseName(input));
+    if (isFolder) {
+      jobs.push(
+        {
+          source: `${input}/Q4_Report.docx`,
+          destination: `${input}_Markdown/Q4_Report.md`,
+          extension: ".docx",
+          sizeBytes: 248_320,
+        },
+        {
+          source: `${input}/Budget_2026.xlsx`,
+          destination: `${input}_Markdown/Budget_2026.md`,
+          extension: ".xlsx",
+          sizeBytes: 112_640,
+        },
+        {
+          source: `${input}/Overview.pdf`,
+          destination: `${input}_Markdown/Overview.md`,
+          extension: ".pdf",
+          sizeBytes: 945_152,
+        }
+      );
+    } else {
+      const name = getBaseName(input);
+      const dot = name.lastIndexOf(".");
+      const stem = dot > 0 ? name.slice(0, dot) : name;
+      const ext = dot > 0 ? name.slice(dot).toLowerCase() : "";
+      const parent = input.slice(0, Math.max(0, input.length - name.length - 1));
+      jobs.push({
+        source: input,
+        destination: `${parent || "."}/Markdown_Output/${stem}.md`,
+        extension: ext,
+        sizeBytes: 184_320,
+      });
+    }
+  }
+  return jobs;
+}
+
+function recalcPreviewCacheBytes(): void {
+  const mb = previewEngines
+    .filter((e) => !e.builtIn && e.installed && e.cachePath?.startsWith(PREVIEW_CACHE_DIR))
+    .reduce((sum, e) => sum + e.estimatedSizeMb, 0);
+  previewStorage = {
+    ...previewStorage,
+    engineCacheBytes: mb * 1024 * 1024,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// IPC Commands
+// ---------------------------------------------------------------------------
+
+export async function scanInputs(inputs: string[]): Promise<ConversionJob[]> {
+  if (!isTauriRuntime()) {
+    return buildPreviewJobs(inputs);
+  }
+  return invoke<ConversionJob[]>("scan_inputs", { inputs });
+}
+
+export async function listEngines(): Promise<EngineInfo[]> {
+  if (!isTauriRuntime()) {
+    return previewEngines.map((e) => ({ ...e }));
+  }
+  return invoke<EngineInfo[]>("list_engines");
+}
+
+export async function installEngine(params: InstallEngineParams): Promise<EngineInfo> {
+  if (!isTauriRuntime()) {
+    const target = previewEngines.find((e) => e.id === params.engineId);
+    if (!target || target.builtIn) {
+      throw new Error(`Engine '${params.engineId}' does not require installation.`);
+    }
+    const stages = [
+      { stage: "preparing", percent: 15, message: `Preparing ${target.name} (preview)...` },
+      {
+        stage: "downloading",
+        percent: 55,
+        message: params.downloadUrl
+          ? `Fetching archive from ${params.downloadUrl} (simulated)`
+          : params.localPath
+            ? `Validating local path ${params.localPath} (simulated)`
+            : `Downloading ~${target.estimatedSizeMb} MB package (simulated)...`,
+      },
+      { stage: "verifying", percent: 88, message: "Verifying checksum and manifest..." },
+      { stage: "complete", percent: 100, message: `${target.name} ready (preview mode).` },
+    ];
+    for (const s of stages) {
+      const evt: EngineProgressEvent = { engineId: target.id, ...s };
+      previewEngineProgressListeners.forEach((cb) => cb(evt));
+      await sleep(220);
+    }
+    const updated: EngineInfo = {
+      ...target,
+      installed: true,
+      version: target.id === "markitdown" ? "0.1.2-preview" : "2.15.0-preview",
+      cachePath: params.localPath || `${PREVIEW_CACHE_DIR}/${target.id}`,
+    };
+    previewEngines = previewEngines.map((e) => (e.id === updated.id ? updated : e));
+    recalcPreviewCacheBytes();
+    return { ...updated };
+  }
+
+  return invoke<EngineInfo>("install_engine", {
+    engineId: params.engineId,
+    downloadUrl: params.downloadUrl ?? null,
+    localPath: params.localPath ?? null,
+  });
+}
+
+export async function setEnginePath(params: SetEnginePathParams): Promise<EngineInfo> {
+  if (!isTauriRuntime()) {
+    const target = previewEngines.find((e) => e.id === params.engineId);
+    if (!target || target.builtIn) {
+      throw new Error(`Cannot override path for '${params.engineId}'.`);
+    }
+    const trimmed = params.executablePath.trim();
+    if (!trimmed) {
+      throw new Error("Please enter a valid script or executable path.");
+    }
+    const updated: EngineInfo = {
+      ...target,
+      installed: true,
+      version: "local-preview",
+      cachePath: trimmed,
+    };
+    previewEngines = previewEngines.map((e) => (e.id === updated.id ? updated : e));
+    recalcPreviewCacheBytes();
+    return { ...updated };
+  }
+
+  return invoke<EngineInfo>("set_engine_path", {
+    engineId: params.engineId,
+    executablePath: params.executablePath,
+  });
+}
+
+export async function removeEngine(engineId: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    previewEngines = previewEngines.map((e) =>
+      e.id === engineId && !e.builtIn
+        ? { ...e, installed: false, version: null, cachePath: null }
+        : e
+    );
+    recalcPreviewCacheBytes();
+    return;
+  }
+  return invoke<void>("remove_engine", { engineId });
+}
+
+export async function startConversion(params: StartConversionParams): Promise<BatchSummary> {
+  if (!isTauriRuntime()) {
+    const jobs = buildPreviewJobs(params.inputs);
+    const chosen = previewEngines.find((e) => e.id === params.engineId);
+    const canUseChosen = Boolean(chosen?.installed);
+    const effectiveEngine: EngineId = canUseChosen
+      ? (params.engineId as EngineId)
+      : params.fallbackToRust
+        ? "rust-core"
+        : (params.engineId as EngineId);
+
+    if (!canUseChosen && !params.fallbackToRust) {
+      const failure: ConversionResult = {
+        source: "",
+        destination: "",
+        status: "Failed",
+        engineUsed: params.engineId,
+        details: `${chosen?.name ?? params.engineId} is not installed. Enable fallback or install the engine first.`,
+        durationMs: 0,
+      };
+      previewConvResultListeners.forEach((cb) => cb(failure));
+      const summary: BatchSummary = {
+        total: jobs.length,
+        converted: 0,
+        skipped: 0,
+        failed: Math.max(1, jobs.length),
+        engineId: params.engineId,
+        cacheDir: previewStorage.engineCacheDir,
+      };
+      previewConvFinishedListeners.forEach((cb) => cb(summary));
+      return summary;
+    }
+
+    let converted = 0;
+    let skipped = 0;
+    let failed = 0;
+
+    for (let i = 0; i < jobs.length; i += 1) {
+      const job = jobs[i];
+      const progress: ConversionProgressEvent = {
+        done: i,
+        total: jobs.length,
+        currentFile: getBaseName(job.source),
+      };
+      previewConvProgressListeners.forEach((cb) => cb(progress));
+      await sleep(240);
+
+      let result: ConversionResult;
+      if (job.extension === ".xlsx") {
+        skipped += 1;
+        result = {
+          source: job.source,
+          destination: job.destination,
+          status: "Skipped",
+          engineUsed: effectiveEngine,
+          details: "Markdown file already exists (preview simulation)",
+          durationMs: 4,
+        };
+      } else if (job.extension === ".pdf" && effectiveEngine === "rust-core" && i === jobs.length - 1) {
+        converted += 1;
+        result = {
+          source: job.source,
+          destination: job.destination,
+          status: "Converted",
+          engineUsed: effectiveEngine,
+          details: `${job.destination} (preview — no disk write)`,
+          durationMs: 142,
+        };
+      } else {
+        converted += 1;
+        result = {
+          source: job.source,
+          destination: job.destination,
+          status: "Converted",
+          engineUsed: effectiveEngine,
+          details: !canUseChosen && params.fallbackToRust
+            ? `${job.destination} (fell back to rust-core · preview)`
+            : `${job.destination} (preview — no disk write)`,
+          durationMs: 28 + i * 19,
+        };
+      }
+
+      previewConvResultListeners.forEach((cb) => cb(result));
+      previewConvProgressListeners.forEach((cb) =>
+        cb({ done: i + 1, total: jobs.length, currentFile: getBaseName(job.source) })
+      );
+    }
+
+    const summary: BatchSummary = {
+      total: jobs.length,
+      converted,
+      skipped,
+      failed,
+      engineId: effectiveEngine,
+      cacheDir: previewStorage.engineCacheDir,
+    };
+    previewConvFinishedListeners.forEach((cb) => cb(summary));
+    return summary;
+  }
+
+  return invoke<BatchSummary>("start_conversion", {
+    inputs: params.inputs,
+    engineId: params.engineId,
+    fallbackToRust: params.fallbackToRust,
+  });
+}
+
+export async function exportReport(params: ExportReportParams): Promise<string> {
+  if (!isTauriRuntime()) {
+    const content = JSON.stringify(
+      {
+        exportedAt: new Date().toISOString(),
+        mode: "browser-preview",
+        total: params.results.length,
+        results: params.results,
+      },
+      null,
+      2
+    );
+    const blob = new Blob([content], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = getBaseName(params.outputPath) || "conversion-report.json";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    return link.download;
+  }
+
+  return invoke<string>("export_report", {
+    results: params.results,
+    outputPath: params.outputPath,
+  });
+}
+
+export async function getStorageInfo(): Promise<StorageInfo> {
+  if (!isTauriRuntime()) {
+    return { ...previewStorage };
+  }
+  return invoke<StorageInfo>("get_storage_info");
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+export async function onEngineProgress(
+  callback: (event: EngineProgressEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    previewEngineProgressListeners.add(callback);
+    return () => {
+      previewEngineProgressListeners.delete(callback);
+    };
+  }
+  return listen<EngineProgressEvent>("engine-progress", (e) => callback(e.payload));
+}
+
+export async function onConversionProgress(
+  callback: (event: ConversionProgressEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    previewConvProgressListeners.add(callback);
+    return () => {
+      previewConvProgressListeners.delete(callback);
+    };
+  }
+  return listen<ConversionProgressEvent>("conversion-progress", (e) => callback(e.payload));
+}
+
+export async function onConversionResult(
+  callback: (event: ConversionResult) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    previewConvResultListeners.add(callback);
+    return () => {
+      previewConvResultListeners.delete(callback);
+    };
+  }
+  return listen<ConversionResult>("conversion-result", (e) => callback(e.payload));
+}
+
+export async function onConversionFinished(
+  callback: (event: BatchSummary) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    previewConvFinishedListeners.add(callback);
+    return () => {
+      previewConvFinishedListeners.delete(callback);
+    };
+  }
+  return listen<BatchSummary>("conversion-finished", (e) => callback(e.payload));
+}
+
+export async function onDragDrop(
+  callback: (payload: DragDropPayload) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+
+  try {
+    const win = getCurrentWebviewWindow();
+    return await win.onDragDropEvent((event) => {
+      const payload = event.payload;
+      if (payload.type === "enter") {
+        callback({ type: "enter", paths: payload.paths });
+      } else if (payload.type === "over") {
+        callback({ type: "over", paths: [] });
+      } else if (payload.type === "drop") {
+        callback({ type: "drop", paths: payload.paths });
+      } else {
+        callback({ type: "leave", paths: [] });
+      }
+    });
+  } catch {
+    return listen<{ paths?: string[] }>("tauri://drag-drop", (e) => {
+      callback({ type: "drop", paths: e.payload?.paths ?? [] });
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Native File Dialogs (with safe browser preview fallbacks)
+// ---------------------------------------------------------------------------
+
+export async function pickFiles(): Promise<string[]> {
+  if (!isTauriRuntime()) {
+    return ["C:/Sample/Project_Brief.docx", "C:/Sample/Architecture_Notes.pdf"];
+  }
+  const selected = await open({
+    multiple: true,
+    directory: false,
+    title: "Choose documents",
+  });
+  if (!selected) return [];
+  return Array.isArray(selected) ? selected : [selected];
+}
+
+export async function pickFolder(): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return "C:/Sample/Quarterly_Docs";
+  }
+  const selected = await open({
+    multiple: false,
+    directory: true,
+    title: "Choose a folder",
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickEnginePath(): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return "C:/Tools/markdown-engine/convert_cli.py";
+  }
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    title: "Select convert_cli.py or Python interpreter",
+    filters: [
+      { name: "Engine script / Python interpreter", extensions: ["py", "exe", "bat", "cmd", "sh"] },
+      { name: "All files", extensions: ["*"] },
+    ],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickReportSavePath(
+  defaultName = "conversion-report.json"
+): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return defaultName;
+  }
+  const selected = await save({
+    title: "Export conversion report",
+    defaultPath: defaultName,
+    filters: [
+      { name: "JSON report", extensions: ["json"] },
+      { name: "CSV report", extensions: ["csv"] },
+      { name: "Markdown summary", extensions: ["md"] },
+    ],
+  });
+  return selected ?? null;
+}

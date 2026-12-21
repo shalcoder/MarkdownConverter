@@ -1,0 +1,5 @@
+# Optional Docling advanced document conversion engine.
+# Note: Docling pulls heavy ML/layout dependencies (e.g., PyTorch, transformers,
+# OCR/model caches). Install only into an isolated optional environment for
+# Distribution Strategy A (on-demand download) or Strategy B (separate install).
+docling>=2.0,<3
