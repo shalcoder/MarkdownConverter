@@ -9,27 +9,141 @@ permissions:
 
 jobs:
   windows-installer:
+    name: Build Tauri Windows installers
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Install build dependencies
-        run: python -m pip install -r requirements.txt
-      - name: Render app icon
-        run: python make_icon.py
-      - name: Bundle app
-        run: python -m PyInstaller --noconfirm --clean --windowed --name MarkdownConverter --icon app_icon.ico --add-data "app_icon.png;." --collect-all markitdown --collect-all magika markitdown_desktop.py
-      - name: Install Inno Setup
-        run: choco install innosetup --yes --no-progress
-      - name: Build installer
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "app/src-tauri -> target"
+
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Build Tauri NSIS and MSI installers
+        working-directory: app
+        run: npx --yes @tauri-apps/cli@^2 build --bundles nsis,msi
+
+      - name: Build optional engine wrapper manifests
         shell: pwsh
         run: |
-          $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-          if (-not $compiler) { $compilerPath = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' } else { $compilerPath = $compiler.Source }
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          & $compilerPath "/DAppVersion=$version" installer\windows.iss
-      - uses: softprops/action-gh-release@v2
+          foreach ($engine in @("markitdown", "docling")) {
+            $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/markdownconverter-engine-$engine-$version.zip"
+            python engine/build_engine.py --engine $engine --version $version --output-dir engine/dist --download-url $url
+          }
+
+      - name: Measure build and installer sizes
+        shell: pwsh
+        run: |
+          $releaseDir = ".\app\src-tauri\target\release"
+          $bundleDir = ".\app\src-tauri\target\release\bundle"
+          if (-not (Test-Path $releaseDir)) {
+            throw "Expected release directory not found: $releaseDir"
+          }
+
+          Write-Host "=== Top 20 largest files in $releaseDir ==="
+          $topRelease = Get-ChildItem -Path $releaseDir -Recurse -File |
+            Sort-Object Length -Descending |
+            Select-Object -First 20 Name, @{Name="MB";Expression={[math]::Round($_.Length / 1MB, 2)}}, FullName
+          $topRelease | Format-Table -AutoSize
+
+          Write-Host "=== Bundle files in $bundleDir ==="
+          if (-not (Test-Path $bundleDir)) {
+            throw "Expected bundle directory not found: $bundleDir"
+          }
+          $bundleFiles = Get-ChildItem -Path $bundleDir -Recurse -File |
+            Sort-Object Length -Descending |
+            Select-Object Name, @{Name="MB";Expression={[math]::Round($_.Length / 1MB, 2)}}, FullName
+          $bundleFiles | Format-Table -AutoSize
+
+          $nsisFiles = Get-ChildItem -Path "$bundleDir\nsis" -Filter "*-setup.exe" -File -ErrorAction SilentlyContinue
+          $msiFiles = Get-ChildItem -Path "$bundleDir\msi" -Filter "*.msi" -File -ErrorAction SilentlyContinue
+
+          $notes = @(
+            "## MarkdownConverter $($env:GITHUB_REF_NAME)",
+            "",
+            "Built with Tauri v2 + Rust (no bundled Python, MarkItDown, or Docling).",
+            "WebView2 install mode: ``downloadBootstrapper`` (not offline-bundled).",
+            "",
+            "### Installer Sizes"
+          )
+
+          foreach ($f in $nsisFiles) {
+            $mb = [math]::Round($f.Length / 1MB, 2)
+            $notes += "- **NSIS**: ``$($f.Name)`` — **$mb MB** ($($f.Length) bytes)"
+          }
+          foreach ($f in $msiFiles) {
+            $mb = [math]::Round($f.Length / 1MB, 2)
+            $notes += "- **MSI**: ``$($f.Name)`` — **$mb MB** ($($f.Length) bytes)"
+          }
+
+          $notes += @(
+            "",
+            "### Top 20 Largest Files in ``target\release``",
+            "",
+            "| File | Size (MB) |",
+            "| --- | ---: |"
+          )
+          foreach ($row in $topRelease) {
+            $notes += "| ``$($row.Name)`` | $($row.MB) |"
+          }
+
+          $notes += @(
+            "",
+            "### Optional Python Engines",
+            "Optional ``markitdown`` and ``docling`` wrapper manifests (``engine_manifest-*.json``) and CLI descriptor archives are attached without bundled wheels. Estimated post-install disk usage is tracked separately from core installer size."
+          )
+
+          $notes -join "`n" | Set-Content -Path "release-notes.md" -Encoding UTF8
+          Get-Content -Path "release-notes.md"
+
+      - name: Installer size budget check
+        shell: pwsh
+        run: |
+          $baselineBytes = 1603624
+          $budgetBytes = 10485760
+          $nsisFiles = Get-ChildItem -Path ".\app\src-tauri\target\release\bundle\nsis" -Filter "*-setup.exe" -File -ErrorAction SilentlyContinue
+          if (-not $nsisFiles) {
+            Write-Host "::warning::No NSIS *-setup.exe found for size budget check."
+            exit 0
+          }
+          $section = @(
+            "",
+            "### Installer Size Budget (vs. v0.2.0 baseline: 1.53 MB / 1,603,624 bytes)"
+          )
+          foreach ($f in $nsisFiles) {
+            $mb = [math]::Round($f.Length / 1MB, 2)
+            $deltaBytes = $f.Length - $baselineBytes
+            $deltaMb = [math]::Round($deltaBytes / 1MB, 2)
+            $sign = if ($deltaBytes -ge 0) { "+" } else { "" }
+            $line = "- ``$($f.Name)``: **$mb MB** ($($f.Length) bytes) — delta vs v0.2.0: **$sign$deltaMb MB** ($sign$deltaBytes bytes)"
+            Write-Host $line
+            $section += $line
+            if ($f.Length -gt $budgetBytes) {
+              Write-Host "::warning::NSIS installer $($f.Name) is $mb MB ($($f.Length) bytes), exceeding the 10 MB core budget."
+              $section += "- Warning: Exceeds 10 MB core installer budget."
+            }
+          }
+          $section -join "`n" | Add-Content -Path "release-notes.md" -Encoding UTF8
+          Get-Content -Path "release-notes.md"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          files: dist/MarkdownConverter-Setup.exe
+          body_path: release-notes.md
+          files: |
+            app/src-tauri/target/release/bundle/nsis/*-setup.exe
+            app/src-tauri/target/release/bundle/msi/*.msi
+            engine/dist/engine_manifest-*.json
+            engine/dist/markdownconverter-engine-*.zip

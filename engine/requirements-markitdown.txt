@@ -1,0 +1,3 @@
+# Minimal MarkItDown optional engine dependencies (matches root requirements.txt).
+# Excludes PySide6, PyInstaller, Azure services, audio transcription, and YouTube extras.
+markitdown[pdf,docx,pptx,xlsx,xls]>=0.1.8,<0.2
