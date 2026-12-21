@@ -141,12 +141,12 @@ fn convert_pdf_with_ocr(source: &Path, models_dir: &Path) -> Result<String, Stri
         fs::create_dir_all(&page_dir)
             .map_err(|err| format!("Failed to create temp page dir: {err}"))?;
         let page_dir_str = page_dir.to_string_lossy();
-        let mut image_paths = doc
-            .extract_images_to_files(idx, &*page_dir_str)
+        let mut image_refs = doc
+            .extract_images_to_files(idx, &*page_dir_str, None, None)
             .map_err(|err| format!("Failed to extract images from page {}: {err}", idx + 1))?;
-        image_paths.sort();
+        image_refs.sort_by(|a, b| a.filename.cmp(&b.filename));
 
-        if image_paths.is_empty() {
+        if image_refs.is_empty() {
             if !vector_text.trim().is_empty() {
                 sections.push((idx + 1, vector_text.trim().to_string()));
             }
@@ -160,8 +160,9 @@ fn convert_pdf_with_ocr(source: &Path, models_dir: &Path) -> Result<String, Stri
         let engine = ocr_engine.as_ref().expect("initialized above");
 
         let mut page_chunks = Vec::new();
-        for img_path in &image_paths {
-            let recognized = ocr_image_file(engine, img_path.as_ref())?;
+        for img_ref in &image_refs {
+            let img_path = page_dir.join(&img_ref.filename);
+            let recognized = ocr_image_file(engine, &img_path)?;
             if !recognized.is_empty() {
                 page_chunks.push(recognized);
             }
