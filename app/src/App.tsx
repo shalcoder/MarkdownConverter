@@ -95,7 +95,7 @@ export function App() {
   const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
   const [engineProgress, setEngineProgress] = useState<EngineProgressEvent | null>(null);
 
-  const [appVersion, setAppVersion] = useState<string>("0.3.0");
+  const [appVersion, setAppVersion] = useState<string>("0.3.1");
   const [manageEnginesOpen, setManageEnginesOpen] = useState<boolean>(false);
   const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(loadInitialAutoUpdate);
   const [updateState, setUpdateState] = useState<UpdateState>("idle");
@@ -194,7 +194,7 @@ export function App() {
     getAppVersion()
       .then((version) => {
         if (!active) return;
-        const normalized = version.trim().replace(/^v/i, "") || "0.3.0";
+        const normalized = version.trim().replace(/^v/i, "") || "0.3.1";
         setAppVersion(normalized);
         document.title = `MarkdownConverter v${normalized}`;
         if (shouldAutoCheck) {
@@ -204,7 +204,7 @@ export function App() {
       })
       .catch(() => {
         if (!active) return;
-        document.title = "MarkdownConverter v0.3.0";
+        document.title = "MarkdownConverter v0.3.1";
       });
     return () => {
       active = false;

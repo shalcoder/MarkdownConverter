@@ -16,6 +16,20 @@ pub const ENGINE_DOCLING_RS: &str = "docling-rs";
 pub const ENGINE_MARKITDOWN: &str = "markitdown";
 pub const ENGINE_DOCLING: &str = "docling";
 
+pub const RAPIDOCR_SIDECAR_URL: &str =
+    "https://github.com/shalcoder/MarkdownConverter/releases/download/ml-v0.3.1/markdownconverter-ml-x86_64-pc-windows-msvc.zip";
+
+pub const RAPIDOCR_MODELS: &[(&str, &str)] = &[
+    (
+        "text-detection.rten",
+        "https://ocrs-models.s3.amazonaws.com/text-detection.rten",
+    ),
+    (
+        "text-recognition.rten",
+        "https://ocrs-models.s3.amazonaws.com/text-recognition.rten",
+    ),
+];
+
 const INSTALLER_TARGET_MB: &str = "1.5–5 MB";
 
 #[cfg(target_os = "windows")]
@@ -103,11 +117,11 @@ struct EngineSpec {
 const EXTERNAL_ENGINES: &[EngineSpec] = &[
     EngineSpec {
         id: ENGINE_RAPIDOCR_RS,
-        name: "Native RapidOCR (Rust)",
-        description: "Optional zero-Python Rust OCR sidecar for scanned PDFs and image documents (ONNX Runtime).",
+        name: "Native Rust OCR (ocrs / rten)",
+        description: "Zero-Python pure-Rust OCR (ocrs + rten) for scanned PDFs and images. Auto-downloads sidecar + ~12 MB models.",
         runtime: EngineRuntimeKind::NativeSidecar,
-        estimated_size_mb: 30,
-        supported_extensions: &[".pdf", ".png", ".jpg", ".jpeg"],
+        estimated_size_mb: 15,
+        supported_extensions: &[".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".webp"],
     },
     EngineSpec {
         id: ENGINE_DOCLING_RS,
@@ -759,6 +773,155 @@ pub fn extract_zip_safely(archive_path: &Path, dest_dir: &Path) -> Result<(), St
     Ok(())
 }
 
+pub fn validate_https_download_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("Download URL cannot be empty.".to_string());
+    }
+    if !trimmed.starts_with("https://") {
+        return Err("Download URL must start with https://".to_string());
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("Download URL must not contain whitespace or control characters.".to_string());
+    }
+    let after_scheme = &trimmed["https://".len()..];
+    let host = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    if host.is_empty() {
+        return Err("Download URL must include a valid host.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn download_file_with_curl(url: &str, dest: &Path) -> Result<(), String> {
+    let safe_url = validate_https_download_url(url)?;
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+    }
+    let _ = fs::remove_file(dest);
+
+    let dest_str = dest.to_string_lossy().into_owned();
+    #[cfg(target_os = "windows")]
+    let curl_bin = "curl.exe";
+    #[cfg(not(target_os = "windows"))]
+    let curl_bin = "curl";
+
+    let mut cmd = Command::new(curl_bin);
+    cmd.args(["-fsSL", "-o", &dest_str, &safe_url]);
+    configure_hidden_window(&mut cmd);
+
+    let output = match cmd.output() {
+        Ok(out) => out,
+        Err(e) => {
+            let _ = fs::remove_file(dest);
+            return Err(format!("Failed to launch {curl_bin} for download: {e}"));
+        }
+    };
+
+    if !output.status.success() {
+        let _ = fs::remove_file(dest);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        return Err(if detail.is_empty() {
+            format!("Download failed (exit status {}).", output.status)
+        } else {
+            format!("Download failed: {detail}")
+        });
+    }
+
+    let size = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    if size == 0 {
+        let _ = fs::remove_file(dest);
+        return Err("Downloaded file is empty.".to_string());
+    }
+
+    Ok(())
+}
+
+async fn download_and_extract_zip(
+    app: &AppHandle,
+    engine_id: &str,
+    url: String,
+    cache_dir: PathBuf,
+    archive_name: String,
+) -> Result<(), String> {
+    let archive_path = cache_dir.join(archive_name);
+    let url_clone = url.clone();
+    let dl_dir = cache_dir.clone();
+    let dl_path = archive_path.clone();
+
+    let dl_res = tauri::async_runtime::spawn_blocking(move || {
+        fs::create_dir_all(&dl_dir)
+            .map_err(|e| format!("Failed to create cache dir {}: {e}", dl_dir.display()))?;
+        download_file_with_curl(&url_clone, &dl_path)
+    })
+    .await
+    .map_err(|e| format!("Download task failed: {e}"))?;
+    dl_res?;
+
+    emit_progress(app, engine_id, "extracting", 45, "Extracting sidecar archive...");
+    let ex_path = archive_path.clone();
+    let ex_res = tauri::async_runtime::spawn_blocking(move || {
+        let res = extract_zip_safely(&ex_path, &cache_dir);
+        let _ = fs::remove_file(&ex_path);
+        res
+    })
+    .await
+    .map_err(|e| format!("Extraction task failed: {e}"))?;
+    ex_res
+}
+
+async fn ensure_rapidocr_models(app: &AppHandle, cache_dir: &Path) -> Result<(), String> {
+    let models_dir = cache_dir.join("models");
+    fs::create_dir_all(&models_dir)
+        .map_err(|e| format!("Failed to create models dir {}: {e}", models_dir.display()))?;
+
+    let progress_points: [u8; 2] = [60, 82];
+    for (idx, (filename, url)) in RAPIDOCR_MODELS.iter().enumerate() {
+        let dest = models_dir.join(filename);
+        let already_present = fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false);
+        let pct = progress_points.get(idx).copied().unwrap_or(80);
+        if already_present {
+            emit_progress(
+                app,
+                ENGINE_RAPIDOCR_RS,
+                "downloading",
+                pct,
+                &format!("Model {filename} already cached."),
+            );
+            continue;
+        }
+
+        emit_progress(
+            app,
+            ENGINE_RAPIDOCR_RS,
+            "downloading",
+            pct,
+            &format!("Downloading OCR model {filename}..."),
+        );
+        let model_url = (*url).to_string();
+        let dest_clone = dest.clone();
+        let res = tauri::async_runtime::spawn_blocking(move || {
+            download_file_with_curl(&model_url, &dest_clone)
+        })
+        .await
+        .map_err(|e| format!("Model download task failed: {e}"))?;
+        if let Err(err) = res {
+            let msg = format!("Failed to download {filename}: {err}");
+            emit_progress(app, ENGINE_RAPIDOCR_RS, "error", 0, &msg);
+            return Err(msg);
+        }
+    }
+
+    Ok(())
+}
+
 pub async fn install_engine(
     app: &AppHandle,
     engine_id: String,
@@ -808,32 +971,78 @@ pub async fn install_engine(
         if info.installed {
             emit_progress(app, &engine_id, "done", 100, "Engine ready.");
         } else {
-            emit_progress(
-                app,
-                &engine_id,
-                "done",
-                100,
-                "Files staged. Install Python package dependencies to activate this engine.",
-            );
+            let note = if engine_runtime_kind(&engine_id) == Some(EngineRuntimeKind::NativeSidecar) {
+                "Files staged. Ensure required OCR model files are present in models/."
+            } else {
+                "Files staged. Install Python package dependencies to activate this engine."
+            };
+            emit_progress(app, &engine_id, "done", 100, note);
         }
         return Ok(info);
     }
 
-    // Strategy A download URL install
-    if let Some(url) = download_url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
-            let msg = "Download URL must start with https:// or http://".to_string();
-            emit_progress(app, &engine_id, "error", 0, &msg);
-            return Err(msg);
+    // Strategy A download URL install (custom URL or default bundle for rapidocr-rs)
+    let custom_url = download_url
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let effective_url = if let Some(url) = custom_url {
+        Some(url)
+    } else if engine_id == ENGINE_RAPIDOCR_RS {
+        // Skip downloading if the engine is already installed and passing --check.
+        let (installed, _ver, _cache, _err) = check_external_engine(app, &engine_id);
+        if installed {
+            emit_progress(app, &engine_id, "done", 100, "Native Rust OCR is already installed.");
+            return get_engine_info(app, &engine_id);
+        }
+        Some(RAPIDOCR_SIDECAR_URL.to_string())
+    } else {
+        None
+    };
+
+    if let Some(url) = effective_url {
+        if let Err(err) = validate_https_download_url(&url) {
+            emit_progress(app, &engine_id, "error", 0, &err);
+            return Err(err);
         }
 
         let cache_dir = engine_cache_dir(app, &engine_id)?;
-        download_and_extract_engine(app, &engine_id, &url, &cache_dir).await?;
+        emit_progress(
+            app,
+            &engine_id,
+            "downloading",
+            10,
+            if engine_id == ENGINE_RAPIDOCR_RS {
+                "Downloading Native Rust OCR sidecar..."
+            } else {
+                "Downloading engine archive..."
+            },
+        );
 
-        emit_progress(app, &engine_id, "verifying", 90, "Verifying downloaded engine...");
+        let archive_name = format!("{engine_id}-bundle.zip");
+        if let Err(err) =
+            download_and_extract_zip(app, &engine_id, url, cache_dir.clone(), archive_name).await
+        {
+            emit_progress(app, &engine_id, "error", 0, &err);
+            return Err(err);
+        }
+
+        if engine_id == ENGINE_RAPIDOCR_RS {
+            ensure_rapidocr_models(app, &cache_dir).await?;
+        }
+
+        emit_progress(app, &engine_id, "verifying", 95, "Verifying engine...");
+        let (installed, _ver, _cache, check_err) = check_external_engine(app, &engine_id);
         let info = get_engine_info(app, &engine_id)?;
-        emit_progress(app, &engine_id, "done", 100, "Engine download complete.");
-        return Ok(info);
+        if installed {
+            emit_progress(app, &engine_id, "done", 100, "Engine installed and ready.");
+            return Ok(info);
+        }
+        let msg = check_err.unwrap_or_else(|| {
+            format!("Engine '{engine_id}' was extracted but failed verification (--check).")
+        });
+        emit_progress(app, &engine_id, "error", 0, &msg);
+        return Err(msg);
     }
 
     // No URL or local path provided: check whether already installed locally.
@@ -845,7 +1054,7 @@ pub async fn install_engine(
     }
 
     let hint = match engine_id.as_str() {
-        ENGINE_RAPIDOCR_RS => format!("Place {NATIVE_SIDECAR_BIN} and RapidOCR ONNX models locally via Strategy B"),
+        ENGINE_RAPIDOCR_RS => format!("Use Strategy A auto-download or place {NATIVE_SIDECAR_BIN} and models locally via Strategy B"),
         ENGINE_DOCLING_RS => format!("Place {NATIVE_SIDECAR_BIN} and Docling-ONNX models locally via Strategy B"),
         ENGINE_MARKITDOWN => "pip install \"markitdown[pdf,docx,pptx,xlsx]\"".to_string(),
         ENGINE_DOCLING => "pip install docling".to_string(),
@@ -858,94 +1067,6 @@ pub async fn install_engine(
     .trim()
     .to_string();
     emit_progress(app, &engine_id, "error", 0, &msg);
-    Err(msg)
-}
-
-#[cfg(feature = "download")]
-async fn download_and_extract_engine(
-    app: &AppHandle,
-    engine_id: &str,
-    url: &str,
-    cache_dir: &Path,
-) -> Result<(), String> {
-    use std::io::Write;
-
-    fs::create_dir_all(cache_dir)
-        .map_err(|e| format!("Failed to create cache dir {}: {e}", cache_dir.display()))?;
-    let archive_path = cache_dir.join(format!("{engine_id}-bundle.zip"));
-
-    emit_progress(app, engine_id, "downloading", 10, "Connecting to download server...");
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("MarkdownConverter/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
-
-    let mut response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("Download failed: {e}"))?;
-
-    if !response.status().is_success() {
-        return Err(format!("Download server returned HTTP {}", response.status()));
-    }
-
-    let total_bytes = response.content_length();
-    let mut downloaded: u64 = 0;
-    let mut file = File::create(&archive_path)
-        .map_err(|e| format!("Failed to create temp archive {}: {e}", archive_path.display()))?;
-
-    let stream_res: Result<(), String> = async {
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| format!("Download stream error: {e}"))?
-        {
-            file.write_all(&chunk)
-                .map_err(|e| format!("Failed writing archive chunk: {e}"))?;
-            downloaded += chunk.len() as u64;
-            let pct = match total_bytes {
-                Some(total) if total > 0 => {
-                    (10 + (downloaded.saturating_mul(65) / total).min(65)) as u8
-                }
-                _ => 45,
-            };
-            emit_progress(
-                app,
-                engine_id,
-                "downloading",
-                pct,
-                &format!("Downloaded {} KB...", downloaded / 1024),
-            );
-        }
-        Ok(())
-    }
-    .await;
-    drop(file);
-    if let Err(err) = stream_res {
-        let _ = fs::remove_file(&archive_path);
-        return Err(err);
-    }
-
-    emit_progress(app, engine_id, "extracting", 80, "Extracting engine archive...");
-    let src = archive_path.clone();
-    let dst = cache_dir.to_path_buf();
-    let res = tauri::async_runtime::spawn_blocking(move || extract_zip_safely(&src, &dst))
-        .await
-        .map_err(|e| format!("Extraction task failed: {e}"))?;
-    let _ = fs::remove_file(&archive_path);
-    res
-}
-
-#[cfg(not(feature = "download"))]
-async fn download_and_extract_engine(
-    app: &AppHandle,
-    engine_id: &str,
-    _url: &str,
-    _cache_dir: &Path,
-) -> Result<(), String> {
-    let msg = "This build was compiled without HTTP download support to keep the installer minimal. Rebuild with `--features download` or provide a local bundle/script path (Strategy B).".to_string();
-    emit_progress(app, engine_id, "error", 0, &msg);
     Err(msg)
 }
 
@@ -1021,5 +1142,23 @@ mod tests {
         let err = extract_zip_safely(&zip_path, &dest).unwrap_err();
         assert!(err.to_lowercase().contains("unsafe"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn https_download_url_validation_and_rapidocr_defaults() {
+        assert!(validate_https_download_url(RAPIDOCR_SIDECAR_URL).is_ok());
+        assert!(RAPIDOCR_SIDECAR_URL.contains("ml-v0.3.1/markdownconverter-ml-x86_64-pc-windows-msvc.zip"));
+        assert_eq!(RAPIDOCR_MODELS.len(), 2);
+        assert_eq!(RAPIDOCR_MODELS[0].0, "text-detection.rten");
+        assert_eq!(RAPIDOCR_MODELS[1].0, "text-recognition.rten");
+        for (_, url) in RAPIDOCR_MODELS {
+            assert!(validate_https_download_url(url).is_ok());
+        }
+
+        assert!(validate_https_download_url("http://example.com/a.zip").is_err());
+        assert!(validate_https_download_url("file:///tmp/a.zip").is_err());
+        assert!(validate_https_download_url("https://").is_err());
+        assert!(validate_https_download_url("https://example.com/bad url.zip").is_err());
+        assert!(validate_https_download_url("").is_err());
     }
 }

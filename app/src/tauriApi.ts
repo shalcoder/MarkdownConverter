@@ -74,18 +74,18 @@ let previewEngines: EngineInfo[] = [
     installed: true,
     builtIn: true,
     estimatedSizeMb: 0,
-    version: "0.3.0",
+    version: "0.3.1",
     cachePath: null,
     supportedExtensions: [".txt", ".csv", ".json", ".xml", ".html", ".docx", ".xlsx", ".pptx", ".pdf"],
   },
   {
     id: "rapidocr-rs",
-    name: "Native RapidOCR (Rust)",
+    name: "Native Rust OCR (ocrs / rten)",
     description:
-      "Optional native Rust + ONNX OCR sidecar for scanned PDFs and images. Zero Python required.",
+      "Zero-Python pure-Rust OCR (ocrs + rten) for scanned PDFs and images. Auto-downloads sidecar + ~12 MB models.",
     installed: false,
     builtIn: false,
-    estimatedSizeMb: 30,
+    estimatedSizeMb: 15,
     version: null,
     cachePath: null,
     supportedExtensions: [".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".webp"],
@@ -243,7 +243,7 @@ export async function installEngine(params: InstallEngineParams): Promise<Engine
     }
     const previewVersion =
       target.id === "rapidocr-rs" || target.id === "docling-rs"
-        ? "0.3.0-preview"
+        ? "0.3.1-preview"
         : target.id === "markitdown"
           ? "0.1.10-preview"
           : "2.15.0-preview";
@@ -598,7 +598,7 @@ export async function pickReportSavePath(
 
 const GITHUB_LATEST_RELEASE_URL =
   "https://api.github.com/repos/shalcoder/MarkdownConverter/releases/latest";
-const FALLBACK_APP_VERSION = "0.3.0";
+const FALLBACK_APP_VERSION = "0.3.1";
 
 function normalizeVersion(version: string): string {
   return version.trim().replace(/^v/i, "");

@@ -2,6 +2,7 @@ mod models;
 mod pipeline;
 mod protocol;
 
+use models::DOCLING_UNAVAILABLE_MSG;
 use protocol::{
     conversion_result, emit_json, is_supported_engine, write_markdown_exclusive, BatchInputLine,
     CheckOutput, WriteOutcome,
@@ -62,7 +63,7 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<CliArgs, String
 fn print_usage() {
     eprintln!(
         "markdownconverter-ml v{}\n\
-         Optional zero-Python native Rust ML/OCR sidecar.\n\n\
+         Optional zero-Python pure-Rust OCR sidecar (ocrs + rten + pdf_oxide).\n\n\
          Usage:\n\
            markdownconverter-ml --check --engine <rapidocr-rs|docling-rs> [--models-dir <dir>]\n\
            markdownconverter-ml --engine <rapidocr-rs|docling-rs> --input <src> --output <dst> [--models-dir <dir>]\n\
@@ -78,6 +79,16 @@ fn run_check(engine: &str, models_dir: &Path) -> ExitCode {
             available: false,
             version: None,
             error: Some(format!("Unsupported engine: {engine}")),
+        });
+        return ExitCode::SUCCESS;
+    }
+
+    if engine == "docling-rs" {
+        emit_json(&CheckOutput {
+            engine: engine.to_string(),
+            available: false,
+            version: None,
+            error: Some(DOCLING_UNAVAILABLE_MSG.to_string()),
         });
         return ExitCode::SUCCESS;
     }
@@ -101,6 +112,17 @@ fn run_check(engine: &str, models_dir: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn ensure_engine_ready(engine: &str, models_dir: &Path) -> Result<(), String> {
+    if engine == "docling-rs" {
+        return Err(DOCLING_UNAVAILABLE_MSG.to_string());
+    }
+    let status = models::check_models(engine, models_dir);
+    if !status.is_ready() {
+        return Err(status.missing_summary());
+    }
+    Ok(())
+}
+
 fn convert_one(engine: &str, source: &Path, destination: &Path, models_dir: &Path) -> (&'static str, String) {
     if destination.exists() {
         return ("skipped", "Markdown file already exists".to_string());
@@ -119,14 +141,13 @@ fn convert_one(engine: &str, source: &Path, destination: &Path, models_dir: &Pat
 fn run_single(engine: &str, source: &Path, destination: &Path, models_dir: &Path) -> ExitCode {
     let source_str = source.display().to_string();
     let dst_str = destination.display().to_string();
-    let model_status = models::check_models(engine, models_dir);
-    if !model_status.is_ready() {
+    if let Err(reason) = ensure_engine_ready(engine, models_dir) {
         emit_json(&conversion_result(
             "failed",
             engine,
             &source_str,
             &dst_str,
-            format!("Engine '{engine}' is not available: {}", model_status.missing_summary()),
+            format!("Engine '{engine}' is not available: {reason}"),
         ));
         return ExitCode::from(2);
     }
@@ -141,12 +162,8 @@ fn run_single(engine: &str, source: &Path, destination: &Path, models_dir: &Path
 }
 
 fn run_batch(engine: &str, models_dir: &Path) -> ExitCode {
-    let model_status = models::check_models(engine, models_dir);
-    if !model_status.is_ready() {
-        eprintln!(
-            "Engine '{engine}' is not available: {}",
-            model_status.missing_summary()
-        );
+    if let Err(reason) = ensure_engine_ready(engine, models_dir) {
+        eprintln!("Engine '{engine}' is not available: {reason}");
         return ExitCode::from(2);
     }
 

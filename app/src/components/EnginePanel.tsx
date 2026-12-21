@@ -250,14 +250,25 @@ export function EnginePanel({
                   Strategy A · On-demand install ({selectedEngine.name})
                 </div>
                 <p className="muted small-text">
-                  Downloads or prepares the optional engine (~{selectedEngine.estimatedSizeMb}{" "}
-                  MB) into the cache directory without enlarging the lean core installer.
+                  {selectedEngine.id === "rapidocr-rs" ? (
+                    <>
+                      Auto-downloads the native <code>ocrs</code>/<code>rten</code> sidecar and
+                      ~12 MB <code>.rten</code> OCR models (~{selectedEngine.estimatedSizeMb} MB
+                      total) directly from GitHub Releases. Leave the URL blank for the default
+                      release.
+                    </>
+                  ) : (
+                    <>
+                      Downloads or prepares the optional engine (~{selectedEngine.estimatedSizeMb}{" "}
+                      MB) into the cache directory without enlarging the lean core installer.
+                    </>
+                  )}
                 </p>
                 <div className="input-row">
                   <input
                     type="url"
                     className="text-input"
-                    placeholder="Optional archive URL (leave blank for default/manifest)"
+                    placeholder="Leave blank for default GitHub release URL (or paste custom https:// .zip)"
                     value={downloadUrl}
                     disabled={busy}
                     onChange={(e) => setDownloadUrl(e.target.value)}
@@ -358,8 +369,9 @@ export function EnginePanel({
             <div className="manage-builtin-note">
               <strong>Built-in Rust Core (Layout v2) is active.</strong> It runs natively inside the
               app with zero extra downloads and zero Python. Select{" "}
-              <em>Native RapidOCR (Rust)</em> (~30 MB) or <em>Native Docling-ONNX (Rust)</em> (~720
-              MB) above for scanned PDFs and deep ML layout pipelines.
+              <em>Native Rust OCR (ocrs / rten)</em> (~15 MB) or{" "}
+              <em>Native Docling-ONNX (Rust)</em> (~720 MB) above for scanned PDFs and deep ML
+              layout pipelines.
             </div>
           )}
 

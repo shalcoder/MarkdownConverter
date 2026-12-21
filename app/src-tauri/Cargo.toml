@@ -1,6 +1,6 @@
 [package]
 name = "markdown-converter"
-version = "0.3.0"
+version = "0.3.1"
 description = "Lightweight modular desktop document-to-Markdown converter"
 authors = ["MarkdownConverter Contributors"]
 edition = "2021"

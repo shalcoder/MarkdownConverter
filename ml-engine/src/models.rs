@@ -1,17 +1,18 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-pub const RAPIDOCR_MODEL_FILES: [&str; 3] = [
-    "ocr_det.onnx",
-    "ocr_rec_v6.onnx",
-    "ppocr_keys.txt",
-];
+pub const TEXT_DETECTION_MODEL: &str = "text-detection.rten";
+pub const TEXT_RECOGNITION_MODEL: &str = "text-recognition.rten";
 
-pub const DOCLING_MODEL_FILES: [&str; 3] = [
-    "layout_heron_int8.onnx",
-    "tableformer/encoder.onnx",
-    "tableformer/decoder.onnx",
-];
+pub const TEXT_DETECTION_MODEL_URL: &str =
+    "https://ocrs-models.s3.amazonaws.com/text-detection.rten";
+pub const TEXT_RECOGNITION_MODEL_URL: &str =
+    "https://ocrs-models.s3.amazonaws.com/text-recognition.rten";
+
+pub const RAPIDOCR_MODEL_FILES: [&str; 2] = [TEXT_DETECTION_MODEL, TEXT_RECOGNITION_MODEL];
+
+pub const DOCLING_UNAVAILABLE_MSG: &str =
+    "ONNX layout/TableFormer packs for docling-rs are not yet bundled in the lightweight ocrs sidecar binary. Use rapidocr-rs for OCR or the optional Python docling engine.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelsStatus {
@@ -27,16 +28,18 @@ impl ModelsStatus {
 
     pub fn missing_summary(&self) -> String {
         format!(
-            "Missing required ONNX model file(s) in {}: {}",
+            "Missing required ocrs/rten model file(s) in {}: {}. Download from {} and {}.",
             self.models_dir.display(),
-            self.missing.join(", ")
+            self.missing.join(", "),
+            TEXT_DETECTION_MODEL_URL,
+            TEXT_RECOGNITION_MODEL_URL
         )
     }
 }
 
 pub fn estimated_size_mb(engine: &str) -> Option<u32> {
     match engine {
-        "rapidocr-rs" => Some(30),
+        "rapidocr-rs" => Some(15),
         "docling-rs" => Some(720),
         _ => None,
     }
@@ -45,14 +48,15 @@ pub fn estimated_size_mb(engine: &str) -> Option<u32> {
 pub fn required_files(engine: &str) -> Vec<&'static str> {
     match engine {
         "rapidocr-rs" => RAPIDOCR_MODEL_FILES.to_vec(),
-        "docling-rs" => {
-            let mut files = Vec::with_capacity(DOCLING_MODEL_FILES.len() + RAPIDOCR_MODEL_FILES.len());
-            files.extend_from_slice(&DOCLING_MODEL_FILES);
-            files.extend_from_slice(&RAPIDOCR_MODEL_FILES);
-            files
-        }
         _ => Vec::new(),
     }
+}
+
+pub fn model_download_urls() -> [(&'static str, &'static str); 2] {
+    [
+        (TEXT_DETECTION_MODEL, TEXT_DETECTION_MODEL_URL),
+        (TEXT_RECOGNITION_MODEL, TEXT_RECOGNITION_MODEL_URL),
+    ]
 }
 
 pub fn resolve_models_dir(explicit: Option<&Path>) -> PathBuf {
@@ -114,21 +118,19 @@ mod tests {
 
     #[test]
     fn size_estimates_match_shared_contract() {
-        assert_eq!(estimated_size_mb("rapidocr-rs"), Some(30));
+        assert_eq!(estimated_size_mb("rapidocr-rs"), Some(15));
         assert_eq!(estimated_size_mb("docling-rs"), Some(720));
         assert_eq!(estimated_size_mb("unknown"), None);
     }
 
     #[test]
-    fn docling_requires_layout_tableformer_and_rapidocr_files() {
-        let files = required_files("docling-rs");
-        assert_eq!(files.len(), 6);
-        assert!(files.contains(&"layout_heron_int8.onnx"));
-        assert!(files.contains(&"tableformer/encoder.onnx"));
-        assert!(files.contains(&"tableformer/decoder.onnx"));
-        assert!(files.contains(&"ocr_det.onnx"));
-        assert!(files.contains(&"ocr_rec_v6.onnx"));
-        assert!(files.contains(&"ppocr_keys.txt"));
+    fn rapidocr_urls_match_required_model_files() {
+        let urls = model_download_urls();
+        assert_eq!(urls.len(), 2);
+        assert_eq!(urls[0].0, "text-detection.rten");
+        assert!(urls[0].1.starts_with("https://ocrs-models.s3.amazonaws.com/"));
+        assert_eq!(urls[1].0, "text-recognition.rten");
+        assert!(urls[1].1.starts_with("https://ocrs-models.s3.amazonaws.com/"));
     }
 
     #[test]
@@ -136,15 +138,16 @@ mod tests {
         let dir = unique_temp_dir("check");
         let missing = check_models("rapidocr-rs", &dir);
         assert!(!missing.is_ready());
-        assert_eq!(missing.missing.len(), 3);
-        assert!(missing.missing_summary().contains("ocr_det.onnx"));
+        assert_eq!(missing.missing.len(), 2);
+        assert!(missing.missing_summary().contains("text-detection.rten"));
+        assert!(missing.missing_summary().contains("text-recognition.rten"));
 
         for file in RAPIDOCR_MODEL_FILES {
             fs::write(dir.join(file), b"stub").expect("write stub model");
         }
         let ready = check_models("rapidocr-rs", &dir);
         assert!(ready.is_ready());
-        assert_eq!(ready.present.len(), 3);
+        assert_eq!(ready.present.len(), 2);
 
         let _ = fs::remove_dir_all(&dir);
     }

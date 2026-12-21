@@ -4,12 +4,6 @@ on:
   push:
     tags: ["ml-v*"]
   workflow_dispatch:
-    inputs:
-      enable_directml:
-        description: "Build with DirectML (DX12 GPU) support on Windows"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: write
@@ -26,41 +20,42 @@ jobs:
           workspaces: "ml-engine -> target"
 
       - name: Run sidecar unit tests
-        shell: pwsh
-        run: |
-          if ("${{ inputs.enable_directml }}" -eq "true") {
-            cargo test --manifest-path ml-engine/Cargo.toml --features directml
-          } else {
-            cargo test --manifest-path ml-engine/Cargo.toml
-          }
+        run: cargo test --manifest-path ml-engine/Cargo.toml
 
       - name: Build release sidecar executable
-        shell: pwsh
-        run: |
-          if ("${{ inputs.enable_directml }}" -eq "true") {
-            cargo build --manifest-path ml-engine/Cargo.toml --release --features directml
-          } else {
-            cargo build --manifest-path ml-engine/Cargo.toml --release
-          }
+        run: cargo build --manifest-path ml-engine/Cargo.toml --release
 
-      - name: Measure sidecar binary size
+      - name: Package and measure sidecar bundle
         shell: pwsh
         run: |
           $exe = ".\ml-engine\target\release\markdownconverter-ml.exe"
+          $readme = ".\ml-engine\README.md"
           if (-not (Test-Path $exe)) {
             throw "Expected sidecar executable not found: $exe"
           }
-          $item = Get-Item $exe
-          $mb = [math]::Round($item.Length / 1MB, 2)
-          Write-Host "markdownconverter-ml.exe: $mb MB ($($item.Length) bytes)"
-          $variant = if ("${{ inputs.enable_directml }}" -eq "true") { "DirectML + CPU fallback" } else { "CPU" }
+          $distDir = ".\ml-engine\dist"
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+          $zipPath = "$distDir\markdownconverter-ml-x86_64-pc-windows-msvc.zip"
+          Compress-Archive -Path $exe, $readme -DestinationPath $zipPath -Force
+
+          $exeItem = Get-Item $exe
+          $zipItem = Get-Item $zipPath
+          $exeMb = [math]::Round($exeItem.Length / 1MB, 2)
+          $zipMb = [math]::Round($zipItem.Length / 1MB, 2)
+          Write-Host "markdownconverter-ml.exe: $exeMb MB ($($exeItem.Length) bytes)"
+          Write-Host "markdownconverter-ml-x86_64-pc-windows-msvc.zip: $zipMb MB ($($zipItem.Length) bytes)"
+
           @(
             "## MarkdownConverter ML Sidecar $($env:GITHUB_REF_NAME)",
             "",
-            "- **Binary**: ``markdownconverter-ml.exe`` — **$mb MB** ($($item.Length) bytes)",
-            "- **Backend**: $variant (dynamic ONNX Runtime via ``load-dynamic``; no Python or model weights bundled)",
+            "Pure-Rust OCR sidecar powered by ``ocrs`` + ``rten`` + ``pdf_oxide`` (zero Python, zero ``onnxruntime.dll``, zero ``pdfium.dll``).",
             "",
-            "Place ``onnxruntime.dll`` next to the executable (or on ``PATH`` / ``ORT_DYLIB_PATH``) and provide ONNX models in ``models/`` or ``--models-dir``."
+            "- **Archive**: ``markdownconverter-ml-x86_64-pc-windows-msvc.zip`` — **$zipMb MB** ($($zipItem.Length) bytes)",
+            "- **Executable**: ``markdownconverter-ml.exe`` — **$exeMb MB** ($($exeItem.Length) bytes)",
+            "",
+            "Models (~12–15 MB) are downloaded separately into ``models/``:",
+            "- ``text-detection.rten``: https://ocrs-models.s3.amazonaws.com/text-detection.rten",
+            "- ``text-recognition.rten``: https://ocrs-models.s3.amazonaws.com/text-recognition.rten"
           ) -join "`n" | Set-Content -Path "ml-release-notes.md" -Encoding UTF8
           Get-Content -Path "ml-release-notes.md"
 
@@ -69,8 +64,8 @@ jobs:
         with:
           name: markdownconverter-ml-windows
           path: |
+            ml-engine/dist/markdownconverter-ml-x86_64-pc-windows-msvc.zip
             ml-engine/target/release/markdownconverter-ml.exe
-            ml-engine/README.md
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/ml-v')
@@ -78,5 +73,5 @@ jobs:
         with:
           body_path: ml-release-notes.md
           files: |
+            ml-engine/dist/markdownconverter-ml-x86_64-pc-windows-msvc.zip
             ml-engine/target/release/markdownconverter-ml.exe
-            ml-engine/README.md
