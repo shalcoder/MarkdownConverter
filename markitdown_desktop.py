@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QApplication,
@@ -50,16 +51,16 @@ def collect_jobs(inputs: list[Path]) -> list[ConversionJob]:
                 seen.add(resolved)
                 destination = output_root / source.relative_to(selected).with_suffix(".md")
                 jobs.append(ConversionJob(resolved, destination))
-        elif selected.is_file() and selected.suffix.lower() != ".md":
-            if selected not in seen:
-                seen.add(selected)
-                file_jobs.append((selected, selected.parent / "Markdown_Output" / f"{selected.stem}.md"))
+        elif selected.is_file() and selected.suffix.lower() != ".md" and selected not in seen:
+            seen.add(selected)
+            file_jobs.append((selected, selected.parent / "Markdown_Output" / f"{selected.stem}.md"))
 
     for source, destination in file_jobs:
         # Keep duplicate basenames from separate directories distinct.
         root = destination.parent
         if any(job.destination == destination for job in jobs):
-            destination = root / f"{source.stem}_{abs(hash(str(source))) & 0xFFFF:04x}.md"
+            suffix = hashlib.sha1(str(source).encode("utf-8")).hexdigest()[:8]
+            destination = root / f"{source.stem}_{suffix}.md"
         jobs.append(ConversionJob(source, destination))
     return jobs
 
@@ -78,7 +79,7 @@ class ConverterThread(QThread):
             from markitdown import MarkItDown
 
             converter = MarkItDown(enable_plugins=False)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - surface converter startup failures in the UI
             self.result.emit("", "Failed", f"Could not load MarkItDown: {exc}")
             self.finished_summary.emit(0, 0, len(self.jobs))
             return
@@ -103,7 +104,7 @@ class ConverterThread(QThread):
             except FileExistsError:
                 skipped += 1
                 self.result.emit(str(job.source), "Skipped", "Markdown file already exists")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - one broken document must not stop the batch
                 failed += 1
                 self.result.emit(str(job.source), "Failed", str(exc))
             self.progress.emit(index, len(self.jobs), job.source.name)
@@ -273,11 +274,11 @@ class MainWindow(QMainWindow):
         if failed:
             self.status_label.setToolTip("Open the results table to see conversion errors.")
 
-    def dragEnterEvent(self, event) -> None:  # noqa: N802
+    def dragEnterEvent(self, event) -> None:
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
 
-    def dropEvent(self, event) -> None:  # noqa: N802
+    def dropEvent(self, event) -> None:
         self.add_paths([Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()])
         event.acceptProposedAction()
 
