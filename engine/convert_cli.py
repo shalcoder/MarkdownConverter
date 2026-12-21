@@ -22,6 +22,7 @@ CLI contract:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
 import importlib.metadata
 import json
@@ -39,10 +40,8 @@ _ENGINE_DIST_NAMES = {
 
 def _emit_json(payload: dict[str, Any]) -> None:
     if hasattr(sys.stdout, "reconfigure"):
-        try:
+        with contextlib.suppress(Exception):
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:  # noqa: BLE001 - best-effort stream reconfiguration
-            pass
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
     sys.stdout.flush()
 
@@ -69,11 +68,8 @@ def check_engine(engine: str) -> dict[str, Any]:
                 raise ImportError(
                     "docling.document_converter does not expose DocumentConverter"
                 )
-            try:
-                base_module = importlib.import_module("docling")
-                module = base_module
-            except Exception:  # noqa: BLE001 - version fallback only
-                pass
+            with contextlib.suppress(Exception):
+                module = importlib.import_module("docling")
         else:
             return {
                 "engine": engine,

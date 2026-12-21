@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import io
 import json
 import subprocess
@@ -16,8 +17,8 @@ ENGINE_DIR = Path(__file__).resolve().parent
 if str(ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(ENGINE_DIR))
 
-import build_engine  # noqa: E402
-import convert_cli  # noqa: E402
+build_engine = importlib.import_module("build_engine")
+convert_cli = importlib.import_module("convert_cli")
 
 
 def _make_mock_markitdown_module(convert_fn, version: str = "0.1.9") -> types.ModuleType:
@@ -53,12 +54,15 @@ def _make_mock_docling_modules(convert_fn, version: str = "2.5.0") -> tuple[type
 def _run_cli(args: list[str], stdin_text: str = "") -> tuple[int, str, str]:
     stdout_buf = io.StringIO()
     stderr_buf = io.StringIO()
-    with mock.patch.object(sys, "stdin", io.StringIO(stdin_text)):
-        with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
-            try:
-                code = convert_cli.main(args)
-            except SystemExit as exc:
-                code = int(exc.code) if isinstance(exc.code, int) else 1
+    with (
+        mock.patch.object(sys, "stdin", io.StringIO(stdin_text)),
+        redirect_stdout(stdout_buf),
+        redirect_stderr(stderr_buf),
+    ):
+        try:
+            code = convert_cli.main(args)
+        except SystemExit as exc:
+            code = int(exc.code) if isinstance(exc.code, int) else 1
     return code, stdout_buf.getvalue(), stderr_buf.getvalue()
 
 
@@ -77,9 +81,11 @@ class TestConvertCli(unittest.TestCase):
 
     def test_check_mocked_markitdown_available(self) -> None:
         fake_mod = _make_mock_markitdown_module(lambda p: "ok", version="0.1.9")
-        with mock.patch.dict(sys.modules, {"markitdown": fake_mod}):
-            with mock.patch("importlib.metadata.version", return_value="0.1.9"):
-                code, out, _ = _run_cli(["--check", "--engine", "markitdown"])
+        with (
+            mock.patch.dict(sys.modules, {"markitdown": fake_mod}),
+            mock.patch("importlib.metadata.version", return_value="0.1.9"),
+        ):
+            code, out, _ = _run_cli(["--check", "--engine", "markitdown"])
         self.assertEqual(code, 0)
         payload = json.loads(out.strip())
         self.assertEqual(
@@ -94,12 +100,14 @@ class TestConvertCli(unittest.TestCase):
 
     def test_check_mocked_docling_available(self) -> None:
         base, conv_mod = _make_mock_docling_modules(lambda p: "ok", version="2.4.1")
-        with mock.patch.dict(
-            sys.modules,
-            {"docling": base, "docling.document_converter": conv_mod},
+        with (
+            mock.patch.dict(
+                sys.modules,
+                {"docling": base, "docling.document_converter": conv_mod},
+            ),
+            mock.patch("importlib.metadata.version", return_value="2.4.1"),
         ):
-            with mock.patch("importlib.metadata.version", return_value="2.4.1"):
-                code, out, _ = _run_cli(["--check", "--engine", "docling"])
+            code, out, _ = _run_cli(["--check", "--engine", "docling"])
         self.assertEqual(code, 0)
         payload = json.loads(out.strip())
         self.assertEqual(
