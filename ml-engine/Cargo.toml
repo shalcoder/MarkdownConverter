@@ -1,0 +1,31 @@
+[package]
+name = "markdownconverter-ml"
+version = "0.3.0"
+edition = "2021"
+description = "Optional zero-Python native Rust ML/OCR sidecar for MarkdownConverter"
+license = "MIT"
+
+[[bin]]
+name = "markdownconverter-ml"
+path = "src/main.rs"
+
+[features]
+default = []
+# Enable DirectML (DX12 GPU) execution provider on Windows without CUDA toolkit.
+directml = ["ort/directml"]
+
+[dependencies]
+# Dynamic ONNX Runtime loading keeps the sidecar executable small.
+# ort 2.0.0-rc.15 requires ndarray ^0.17 and explicit "std" when default-features = false.
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "ndarray"] }
+ndarray = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

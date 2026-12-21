@@ -43,11 +43,19 @@ const FALLBACK_STORAGE_KEY = "markdownconverter.fallbackToRust";
 const ENGINE_STORAGE_KEY = "markdownconverter.selectedEngine";
 const AUTO_UPDATE_STORAGE_KEY = "markdownconverter.autoCheckUpdates";
 
+const VALID_ENGINE_IDS = new Set<string>([
+  "rust-core",
+  "rapidocr-rs",
+  "docling-rs",
+  "markitdown",
+  "docling",
+]);
+
 function loadInitialEngine(): EngineId {
   try {
     const saved = localStorage.getItem(ENGINE_STORAGE_KEY);
-    if (saved === "rust-core" || saved === "markitdown" || saved === "docling") {
-      return saved;
+    if (saved && VALID_ENGINE_IDS.has(saved)) {
+      return saved as EngineId;
     }
   } catch {
     // Ignore storage access errors.
@@ -87,7 +95,8 @@ export function App() {
   const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
   const [engineProgress, setEngineProgress] = useState<EngineProgressEvent | null>(null);
 
-  const [appVersion, setAppVersion] = useState<string>("0.2.0");
+  const [appVersion, setAppVersion] = useState<string>("0.3.0");
+  const [manageEnginesOpen, setManageEnginesOpen] = useState<boolean>(false);
   const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(loadInitialAutoUpdate);
   const [updateState, setUpdateState] = useState<UpdateState>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
@@ -185,7 +194,7 @@ export function App() {
     getAppVersion()
       .then((version) => {
         if (!active) return;
-        const normalized = version.trim().replace(/^v/i, "") || "0.2.0";
+        const normalized = version.trim().replace(/^v/i, "") || "0.3.0";
         setAppVersion(normalized);
         document.title = `MarkdownConverter v${normalized}`;
         if (shouldAutoCheck) {
@@ -195,7 +204,7 @@ export function App() {
       })
       .catch(() => {
         if (!active) return;
-        document.title = "MarkdownConverter v0.2.0";
+        document.title = "MarkdownConverter v0.3.0";
       });
     return () => {
       active = false;
@@ -777,12 +786,22 @@ export function App() {
         storageInfo={storageInfo}
         engineProgress={engineProgress}
         busy={busy}
+        manageOpen={manageEnginesOpen}
+        onManageOpenChange={setManageEnginesOpen}
         onInstallEngine={handleInstallEngine}
         onSetEnginePath={handleSetEnginePath}
         onRemoveEngine={handleRemoveEngine}
       />
 
-      <ResultsTable results={results} busy={busy} onExportReport={handleExportReport} />
+      <ResultsTable
+        results={results}
+        busy={busy}
+        onExportReport={handleExportReport}
+        onManageEngines={() => {
+          handleSelectEngine("rapidocr-rs");
+          setManageEnginesOpen(true);
+        }}
+      />
 
       <footer className="app-footer">
         MarkdownConverter v{appVersion} · Modular conversion shell · folder inputs create{" "}

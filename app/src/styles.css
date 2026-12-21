@@ -523,6 +523,62 @@ code {
   gap: 10px;
 }
 
+.meta-pill-accent {
+  background: var(--select-soft);
+  border-color: #c6dfd0;
+  color: var(--title);
+  font-weight: 600;
+}
+
+.zero-python-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: #edf5f0;
+  color: var(--primary);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.legacy-engines-details {
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+}
+
+.legacy-engines-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted-header);
+  user-select: none;
+  list-style: none;
+}
+
+.legacy-engines-summary::-webkit-details-marker {
+  display: none;
+}
+
+.legacy-engines-summary > span:first-child::before {
+  content: "▸ ";
+  display: inline-block;
+  width: 12px;
+  color: var(--muted);
+}
+
+.legacy-engines-details[open] .legacy-engines-summary > span:first-child::before {
+  content: "▾ ";
+}
+
+.engine-grid-legacy {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 8px;
+}
+
 .engine-card {
   display: flex;
   flex-direction: column;
@@ -892,6 +948,46 @@ code {
   background: var(--select-soft);
 }
 
+.results-table tbody tr.row-ocr-warning,
+.results-table tbody tr.row-ocr-warning:nth-child(even) {
+  background: #fdf9f1;
+}
+
+.results-table tbody tr.row-ocr-warning:hover {
+  background: #faf2e2;
+}
+
+.details-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.details-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.ocr-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-text);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.ocr-action {
+  flex-shrink: 0;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .col-source {
   width: 24%;
 }
@@ -1004,7 +1100,8 @@ code {
 }
 
 @media (max-width: 820px) {
-  .engine-grid {
+  .engine-grid,
+  .engine-grid-legacy {
     grid-template-columns: 1fr;
   }
 

@@ -232,19 +232,32 @@ fn convert_with_rust_core(
     destination: &Path,
     started: Instant,
 ) -> ConversionResult {
-    let outcome = converters::convert_to_markdown(source)
-        .and_then(|md| converters::write_markdown_exclusive(destination, &md));
+    let outcome = converters::convert_to_payload(source).and_then(|payload| {
+        converters::write_markdown_exclusive(destination, &payload.markdown)
+            .map(|write_status| (write_status, payload.warnings))
+    });
 
     match outcome {
-        Ok(WriteOutcome::Created) => ConversionResult {
-            source: source.to_string_lossy().into_owned(),
-            destination: destination.to_string_lossy().into_owned(),
-            status: ConversionStatus::Converted,
-            engine_used: ENGINE_RUST_CORE.to_string(),
-            details: destination.to_string_lossy().into_owned(),
-            duration_ms: started.elapsed().as_millis() as u64,
-        },
-        Ok(WriteOutcome::SkippedExists) => ConversionResult {
+        Ok((WriteOutcome::Created, warnings)) => {
+            let details = if warnings.is_empty() {
+                destination.to_string_lossy().into_owned()
+            } else {
+                format!(
+                    "{} — Warning: {}",
+                    destination.display(),
+                    warnings.join("; ")
+                )
+            };
+            ConversionResult {
+                source: source.to_string_lossy().into_owned(),
+                destination: destination.to_string_lossy().into_owned(),
+                status: ConversionStatus::Converted,
+                engine_used: ENGINE_RUST_CORE.to_string(),
+                details,
+                duration_ms: started.elapsed().as_millis() as u64,
+            }
+        }
+        Ok((WriteOutcome::SkippedExists, _)) => ConversionResult {
             source: source.to_string_lossy().into_owned(),
             destination: destination.to_string_lossy().into_owned(),
             status: ConversionStatus::Skipped,

@@ -12,13 +12,13 @@ jobs:
     name: Build Tauri Windows installers
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: app/package-lock.json
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
       - uses: dtolnay/rust-toolchain@stable
@@ -106,6 +106,36 @@ jobs:
           )
 
           $notes -join "`n" | Set-Content -Path "release-notes.md" -Encoding UTF8
+          Get-Content -Path "release-notes.md"
+
+      - name: Installer size budget check
+        shell: pwsh
+        run: |
+          $baselineBytes = 1603624
+          $budgetBytes = 10485760
+          $nsisFiles = Get-ChildItem -Path ".\app\src-tauri\target\release\bundle\nsis" -Filter "*-setup.exe" -File -ErrorAction SilentlyContinue
+          if (-not $nsisFiles) {
+            Write-Host "::warning::No NSIS *-setup.exe found for size budget check."
+            exit 0
+          }
+          $section = @(
+            "",
+            "### Installer Size Budget (vs. v0.2.0 baseline: 1.53 MB / 1,603,624 bytes)"
+          )
+          foreach ($f in $nsisFiles) {
+            $mb = [math]::Round($f.Length / 1MB, 2)
+            $deltaBytes = $f.Length - $baselineBytes
+            $deltaMb = [math]::Round($deltaBytes / 1MB, 2)
+            $sign = if ($deltaBytes -ge 0) { "+" } else { "" }
+            $line = "- ``$($f.Name)``: **$mb MB** ($($f.Length) bytes) — delta vs v0.2.0: **$sign$deltaMb MB** ($sign$deltaBytes bytes)"
+            Write-Host $line
+            $section += $line
+            if ($f.Length -gt $budgetBytes) {
+              Write-Host "::warning::NSIS installer $($f.Name) is $mb MB ($($f.Length) bytes), exceeding the 10 MB core budget."
+              $section += "- Warning: Exceeds 10 MB core installer budget."
+            }
+          }
+          $section -join "`n" | Add-Content -Path "release-notes.md" -Encoding UTF8
           Get-Content -Path "release-notes.md"
 
       - name: Publish GitHub Release

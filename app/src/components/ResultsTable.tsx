@@ -8,11 +8,22 @@ interface ResultsTableProps {
   results: ConversionResult[];
   busy: boolean;
   onExportReport: () => void;
+  onManageEngines?: () => void;
 }
 
 const FILTER_OPTIONS: StatusFilter[] = ["All", "Converted", "Skipped", "Failed"];
+const SCANNED_HINT_RE = /\b(scanned|image-only)\b/i;
 
-export function ResultsTable({ results, busy, onExportReport }: ResultsTableProps) {
+function isOcrRecommended(details: string): boolean {
+  return SCANNED_HINT_RE.test(details);
+}
+
+export function ResultsTable({
+  results,
+  busy,
+  onExportReport,
+  onManageEngines,
+}: ResultsTableProps) {
   const [filter, setFilter] = useState<StatusFilter>("All");
 
   const counts = useMemo(() => {
@@ -93,25 +104,47 @@ export function ResultsTable({ results, busy, onExportReport }: ResultsTableProp
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((row, idx) => (
-                  <tr key={`${row.source || "job"}-${row.destination}-${idx}`}>
-                    <td className="col-source" title={row.source || row.engineUsed}>
-                      {row.source ? getBaseName(row.source) : row.engineUsed}
-                    </td>
-                    <td className="col-status">
-                      <span className={`status-badge status-${row.status.toLowerCase()}`}>
-                        {row.status}
-                      </span>
-                    </td>
-                    <td className="col-engine">
-                      <span className="engine-tag">{row.engineUsed}</span>
-                    </td>
-                    <td className="col-details" title={row.details}>
-                      {row.details}
-                    </td>
-                    <td className="col-time">{formatDuration(row.durationMs)}</td>
-                  </tr>
-                ))}
+                {filtered.map((row, idx) => {
+                  const ocrHint = isOcrRecommended(row.details);
+                  return (
+                    <tr
+                      key={`${row.source || "job"}-${row.destination}-${idx}`}
+                      className={ocrHint ? "row-ocr-warning" : undefined}
+                    >
+                      <td className="col-source" title={row.source || row.engineUsed}>
+                        {row.source ? getBaseName(row.source) : row.engineUsed}
+                      </td>
+                      <td className="col-status">
+                        <span className={`status-badge status-${row.status.toLowerCase()}`}>
+                          {row.status}
+                        </span>
+                      </td>
+                      <td className="col-engine">
+                        <span className="engine-tag">{row.engineUsed}</span>
+                      </td>
+                      <td className="col-details" title={row.details}>
+                        <div className="details-cell">
+                          {ocrHint && (
+                            <span className="ocr-badge" title="Scanned or image-only PDF detected">
+                              OCR recommended
+                            </span>
+                          )}
+                          <span className="truncate details-text">{row.details}</span>
+                          {ocrHint && onManageEngines && (
+                            <button
+                              type="button"
+                              className="btn-link ocr-action"
+                              onClick={onManageEngines}
+                            >
+                              Install OCR
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                      <td className="col-time">{formatDuration(row.durationMs)}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

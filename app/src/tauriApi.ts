@@ -68,21 +68,45 @@ const PREVIEW_CACHE_DIR = "AppData/Local/MarkdownConverter/engines";
 let previewEngines: EngineInfo[] = [
   {
     id: "rust-core",
-    name: "Built-in Rust core",
+    name: "Built-in Rust Core (Layout v2)",
     description:
-      "Instant native converter bundled directly in the desktop shell. Zero extra download.",
+      "Instant pure-Rust spatial layout PDF, DOCX/PPTX/XLSX, and HTML converter. Zero extra download, zero Python.",
     installed: true,
     builtIn: true,
     estimatedSizeMb: 0,
-    version: "1.0.0",
+    version: "0.3.0",
     cachePath: null,
     supportedExtensions: [".txt", ".csv", ".json", ".xml", ".html", ".docx", ".xlsx", ".pptx", ".pdf"],
+  },
+  {
+    id: "rapidocr-rs",
+    name: "Native RapidOCR (Rust)",
+    description:
+      "Optional native Rust + ONNX OCR sidecar for scanned PDFs and images. Zero Python required.",
+    installed: false,
+    builtIn: false,
+    estimatedSizeMb: 30,
+    version: null,
+    cachePath: null,
+    supportedExtensions: [".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".webp"],
+  },
+  {
+    id: "docling-rs",
+    name: "Native Docling-ONNX (Rust)",
+    description:
+      "Optional native Rust layout sidecar with Heron layout detection, TableFormer, and RapidOCR. Zero Python.",
+    installed: false,
+    builtIn: false,
+    estimatedSizeMb: 720,
+    version: null,
+    cachePath: null,
+    supportedExtensions: [".pdf", ".docx", ".pptx", ".xlsx", ".html", ".png", ".jpg"],
   },
   {
     id: "markitdown",
     name: "Microsoft MarkItDown",
     description:
-      "Optional Python engine for broad office, PDF, HTML, and structured document conversion.",
+      "Optional legacy Python engine for broad office, PDF, HTML, and structured document conversion.",
     installed: false,
     builtIn: false,
     estimatedSizeMb: 180,
@@ -94,7 +118,7 @@ let previewEngines: EngineInfo[] = [
     id: "docling",
     name: "Docling (advanced)",
     description:
-      "Optional layout-aware Python engine with deep PDF structure, table, and OCR pipelines.",
+      "Optional legacy Python layout-aware engine with deep PDF structure, table, and OCR pipelines.",
     installed: false,
     builtIn: false,
     estimatedSizeMb: 1200,
@@ -105,7 +129,7 @@ let previewEngines: EngineInfo[] = [
 ];
 
 let previewStorage: StorageInfo = {
-  installerTargetMb: "5–10 MB",
+  installerTargetMb: "1.5–5 MB",
   engineCacheDir: PREVIEW_CACHE_DIR,
   engineCacheBytes: 0,
   pythonAvailable: true,
@@ -217,10 +241,16 @@ export async function installEngine(params: InstallEngineParams): Promise<Engine
       previewEngineProgressListeners.forEach((cb) => cb(evt));
       await sleep(220);
     }
+    const previewVersion =
+      target.id === "rapidocr-rs" || target.id === "docling-rs"
+        ? "0.3.0-preview"
+        : target.id === "markitdown"
+          ? "0.1.10-preview"
+          : "2.15.0-preview";
     const updated: EngineInfo = {
       ...target,
       installed: true,
-      version: target.id === "markitdown" ? "0.1.2-preview" : "2.15.0-preview",
+      version: previewVersion,
       cachePath: params.localPath || `${PREVIEW_CACHE_DIR}/${target.id}`,
     };
     previewEngines = previewEngines.map((e) => (e.id === updated.id ? updated : e));
@@ -530,14 +560,14 @@ export async function pickFolder(): Promise<string | null> {
 
 export async function pickEnginePath(): Promise<string | null> {
   if (!isTauriRuntime()) {
-    return "C:/Tools/markdown-engine/convert_cli.py";
+    return "C:/Tools/markdown-engine/markdownconverter-ml.exe";
   }
   const selected = await open({
     multiple: false,
     directory: false,
-    title: "Select convert_cli.py or Python interpreter",
+    title: "Select markdownconverter-ml.exe, convert_cli.py, or Python interpreter",
     filters: [
-      { name: "Engine script / Python interpreter", extensions: ["py", "exe", "bat", "cmd", "sh"] },
+      { name: "Engine binary / script / Python", extensions: ["exe", "py", "bat", "cmd", "sh"] },
       { name: "All files", extensions: ["*"] },
     ],
   });
@@ -568,7 +598,7 @@ export async function pickReportSavePath(
 
 const GITHUB_LATEST_RELEASE_URL =
   "https://api.github.com/repos/shalcoder/MarkdownConverter/releases/latest";
-const FALLBACK_APP_VERSION = "0.2.0";
+const FALLBACK_APP_VERSION = "0.3.0";
 
 function normalizeVersion(version: string): string {
   return version.trim().replace(/^v/i, "");

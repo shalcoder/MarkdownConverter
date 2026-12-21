@@ -1,0 +1,82 @@
+name: Windows ML sidecar release
+
+on:
+  push:
+    tags: ["ml-v*"]
+  workflow_dispatch:
+    inputs:
+      enable_directml:
+        description: "Build with DirectML (DX12 GPU) support on Windows"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  ml-sidecar:
+    name: Build markdownconverter-ml sidecar (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "ml-engine -> target"
+
+      - name: Run sidecar unit tests
+        shell: pwsh
+        run: |
+          if ("${{ inputs.enable_directml }}" -eq "true") {
+            cargo test --manifest-path ml-engine/Cargo.toml --features directml
+          } else {
+            cargo test --manifest-path ml-engine/Cargo.toml
+          }
+
+      - name: Build release sidecar executable
+        shell: pwsh
+        run: |
+          if ("${{ inputs.enable_directml }}" -eq "true") {
+            cargo build --manifest-path ml-engine/Cargo.toml --release --features directml
+          } else {
+            cargo build --manifest-path ml-engine/Cargo.toml --release
+          }
+
+      - name: Measure sidecar binary size
+        shell: pwsh
+        run: |
+          $exe = ".\ml-engine\target\release\markdownconverter-ml.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Expected sidecar executable not found: $exe"
+          }
+          $item = Get-Item $exe
+          $mb = [math]::Round($item.Length / 1MB, 2)
+          Write-Host "markdownconverter-ml.exe: $mb MB ($($item.Length) bytes)"
+          $variant = if ("${{ inputs.enable_directml }}" -eq "true") { "DirectML + CPU fallback" } else { "CPU" }
+          @(
+            "## MarkdownConverter ML Sidecar $($env:GITHUB_REF_NAME)",
+            "",
+            "- **Binary**: ``markdownconverter-ml.exe`` — **$mb MB** ($($item.Length) bytes)",
+            "- **Backend**: $variant (dynamic ONNX Runtime via ``load-dynamic``; no Python or model weights bundled)",
+            "",
+            "Place ``onnxruntime.dll`` next to the executable (or on ``PATH`` / ``ORT_DYLIB_PATH``) and provide ONNX models in ``models/`` or ``--models-dir``."
+          ) -join "`n" | Set-Content -Path "ml-release-notes.md" -Encoding UTF8
+          Get-Content -Path "ml-release-notes.md"
+
+      - name: Upload sidecar artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: markdownconverter-ml-windows
+          path: |
+            ml-engine/target/release/markdownconverter-ml.exe
+            ml-engine/README.md
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/ml-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: ml-release-notes.md
+          files: |
+            ml-engine/target/release/markdownconverter-ml.exe
+            ml-engine/README.md

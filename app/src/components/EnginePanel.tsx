@@ -7,6 +7,8 @@ import type {
   StorageInfo,
 } from "../types";
 
+const NATIVE_ENGINE_IDS = new Set<EngineId>(["rust-core", "rapidocr-rs", "docling-rs"]);
+
 interface EnginePanelProps {
   engines: EngineInfo[];
   selectedEngineId: EngineId;
@@ -16,6 +18,8 @@ interface EnginePanelProps {
   storageInfo: StorageInfo | null;
   engineProgress: EngineProgressEvent | null;
   busy: boolean;
+  manageOpen?: boolean;
+  onManageOpenChange?: (open: boolean) => void;
   onInstallEngine: (engineId: EngineId, downloadUrl: string | null) => Promise<void>;
   onSetEnginePath: (engineId: EngineId, executablePath: string) => Promise<void>;
   onRemoveEngine: (engineId: EngineId) => Promise<void>;
@@ -30,16 +34,43 @@ export function EnginePanel({
   storageInfo,
   engineProgress,
   busy,
+  manageOpen: controlledManageOpen,
+  onManageOpenChange,
   onInstallEngine,
   onSetEnginePath,
   onRemoveEngine,
 }: EnginePanelProps) {
-  const [manageOpen, setManageOpen] = useState(false);
+  const [internalManageOpen, setInternalManageOpen] = useState(false);
   const [downloadUrl, setDownloadUrl] = useState("");
   const [localPath, setLocalPath] = useState("");
 
+  const manageOpen = controlledManageOpen ?? internalManageOpen;
+  const setManageOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === "function" ? next(manageOpen) : next;
+    if (onManageOpenChange) {
+      onManageOpenChange(resolved);
+    } else {
+      setInternalManageOpen(resolved);
+    }
+  };
+
+  const nativeEngines = engines.filter((e) => NATIVE_ENGINE_IDS.has(e.id));
+  const legacyPythonEngines = engines.filter((e) => !NATIVE_ENGINE_IDS.has(e.id));
+  const shouldAutoExpandLegacy = legacyPythonEngines.some(
+    (e) => e.id === selectedEngineId || e.installed
+  );
+
+  const [legacyOpen, setLegacyOpen] = useState(shouldAutoExpandLegacy);
+
+  useEffect(() => {
+    if (shouldAutoExpandLegacy) {
+      setLegacyOpen(true);
+    }
+  }, [shouldAutoExpandLegacy]);
+
   const selectedEngine = engines.find((e) => e.id === selectedEngineId) ?? engines[0];
   const isOptionalSelected = Boolean(selectedEngine && !selectedEngine.builtIn);
+  const isNativeSelected = Boolean(selectedEngine && NATIVE_ENGINE_IDS.has(selectedEngine.id));
 
   useEffect(() => {
     setLocalPath(selectedEngine?.cachePath ?? "");
@@ -72,16 +103,76 @@ export function EnginePanel({
     await onRemoveEngine(selectedEngine.id);
   };
 
+  const renderEngineCard = (engine: EngineInfo) => {
+    const isSelected = engine.id === selectedEngineId;
+    const isNative = NATIVE_ENGINE_IDS.has(engine.id);
+    const sizeLabel = engine.builtIn ? "0 MB extra" : `~${engine.estimatedSizeMb} MB`;
+    return (
+      <label
+        key={engine.id}
+        className={`engine-card ${isSelected ? "is-selected" : ""}`}
+      >
+        <input
+          type="radio"
+          name="conversion-engine"
+          value={engine.id}
+          checked={isSelected}
+          disabled={busy}
+          onChange={() => onSelectEngine(engine.id)}
+          className="sr-only"
+        />
+        <div className="engine-card-top">
+          <span className="radio-dot" aria-hidden="true" />
+          <span className="engine-name">{engine.name}</span>
+          <span
+            className={`badge ${
+              engine.builtIn
+                ? "badge-builtin"
+                : engine.installed
+                  ? "badge-installed"
+                  : "badge-optional"
+            }`}
+          >
+            {engine.builtIn
+              ? "Built-in"
+              : engine.installed
+                ? "Installed"
+                : isNative
+                  ? "Rust sidecar"
+                  : "Optional"}
+          </span>
+        </div>
+        <p className="engine-desc">{engine.description}</p>
+        <div className="engine-meta">
+          <span>{sizeLabel}</span>
+          {isNative && !engine.builtIn && <span className="zero-python-tag">Zero Python</span>}
+          {engine.version && <span>v{engine.version}</span>}
+          <span className="engine-exts" title={engine.supportedExtensions.join(", ")}>
+            {engine.supportedExtensions.slice(0, 4).join(" ")}
+            {engine.supportedExtensions.length > 4
+              ? ` +${engine.supportedExtensions.length - 4}`
+              : ""}
+          </span>
+        </div>
+      </label>
+    );
+  };
+
   return (
     <section className="panel engine-panel" aria-label="Conversion engines">
       <div className="engine-panel-header">
         <div className="engine-heading-group">
           <h2 className="section-title">Conversion engine</h2>
-          {storageInfo && (
-            <span className="meta-pill" title="Target size for the desktop installer itself">
-              Installer target: {storageInfo.installerTargetMb}
-            </span>
-          )}
+          <span
+            className="meta-pill meta-pill-accent"
+            title={
+              storageInfo
+                ? `Core desktop installer target: ${storageInfo.installerTargetMb} (zero Python bundled)`
+                : "Core desktop installer target: 1.5–5 MB (zero Python bundled)"
+            }
+          >
+            Core target: 1.5–5 MB · Zero Python
+          </span>
           {storageInfo && (
             <span
               className="meta-pill"
@@ -103,59 +194,40 @@ export function EnginePanel({
       </div>
 
       <div className="engine-grid" role="radiogroup" aria-label="Choose conversion engine">
-        {engines.map((engine) => {
-          const isSelected = engine.id === selectedEngineId;
-          const sizeLabel = engine.builtIn
-            ? "0 MB extra"
-            : `~${engine.estimatedSizeMb} MB`;
-          return (
-            <label
-              key={engine.id}
-              className={`engine-card ${isSelected ? "is-selected" : ""}`}
-            >
-              <input
-                type="radio"
-                name="conversion-engine"
-                value={engine.id}
-                checked={isSelected}
-                disabled={busy}
-                onChange={() => onSelectEngine(engine.id)}
-                className="sr-only"
-              />
-              <div className="engine-card-top">
-                <span className="radio-dot" aria-hidden="true" />
-                <span className="engine-name">{engine.name}</span>
-                <span
-                  className={`badge ${
-                    engine.builtIn
-                      ? "badge-builtin"
-                      : engine.installed
-                        ? "badge-installed"
-                        : "badge-optional"
-                  }`}
-                >
-                  {engine.builtIn
-                    ? "Built-in"
-                    : engine.installed
-                      ? "Installed"
-                      : "Optional"}
-                </span>
-              </div>
-              <p className="engine-desc">{engine.description}</p>
-              <div className="engine-meta">
-                <span>{sizeLabel}</span>
-                {engine.version && <span>v{engine.version}</span>}
-                <span className="engine-exts" title={engine.supportedExtensions.join(", ")}>
-                  {engine.supportedExtensions.slice(0, 4).join(" ")}
-                  {engine.supportedExtensions.length > 4
-                    ? ` +${engine.supportedExtensions.length - 4}`
-                    : ""}
-                </span>
-              </div>
-            </label>
-          );
-        })}
+        {nativeEngines.map(renderEngineCard)}
       </div>
+
+      {legacyPythonEngines.length > 0 && (
+        <details
+          className="legacy-engines-details"
+          open={legacyOpen}
+          onToggle={(e) => setLegacyOpen(e.currentTarget.open)}
+        >
+          <summary className="legacy-engines-summary">
+            <span>Legacy Python engines (optional)</span>
+            {storageInfo && (
+              <span
+                className="muted small-text"
+                title={
+                  storageInfo.pythonAvailable
+                    ? `Detected: ${storageInfo.pythonCommand ?? "python"}`
+                    : "No system Python detected; only needed for legacy Python engines."
+                }
+              >
+                Python:{" "}
+                <strong className={storageInfo.pythonAvailable ? "text-ok" : "text-muted"}>
+                  {storageInfo.pythonAvailable
+                    ? storageInfo.pythonCommand ?? "Available"
+                    : "Not detected"}
+                </strong>
+              </span>
+            )}
+          </summary>
+          <div className="engine-grid engine-grid-legacy">
+            {legacyPythonEngines.map(renderEngineCard)}
+          </div>
+        </details>
+      )}
 
       <div className="engine-footer-row">
         <label className="checkbox-row">
@@ -165,26 +237,8 @@ export function EnginePanel({
             disabled={busy}
             onChange={(e) => onToggleFallback(e.target.checked)}
           />
-          <span>Fall back to Built-in Rust core if engine unavailable</span>
+          <span>Fall back to Built-in Rust Core (Layout v2) if engine unavailable</span>
         </label>
-
-        {storageInfo && (
-          <span
-            className="muted small-text"
-            title={
-              storageInfo.pythonAvailable
-                ? `Detected: ${storageInfo.pythonCommand ?? "python"}`
-                : "No system Python detected; optional Python engines require Python or a standalone bundle."
-            }
-          >
-            Python:{" "}
-            <strong className={storageInfo.pythonAvailable ? "text-ok" : "text-muted"}>
-              {storageInfo.pythonAvailable
-                ? storageInfo.pythonCommand ?? "Available"
-                : "Not detected"}
-            </strong>
-          </span>
-        )}
       </div>
 
       {manageOpen && (
@@ -197,7 +251,7 @@ export function EnginePanel({
                 </div>
                 <p className="muted small-text">
                   Downloads or prepares the optional engine (~{selectedEngine.estimatedSizeMb}{" "}
-                  MB) into the cache directory without enlarging the desktop installer.
+                  MB) into the cache directory without enlarging the lean core installer.
                 </p>
                 <div className="input-row">
                   <input
@@ -236,18 +290,31 @@ export function EnginePanel({
 
               <div className="manage-block">
                 <div className="manage-title">
-                  Strategy B · Local Python or script path
+                  Strategy B · Local sidecar binary or Python script path
                 </div>
                 <p className="muted small-text">
-                  Point MarkdownConverter to a custom Python interpreter (<code>python.exe</code> /{" "}
-                  <code>python3</code>) or a local <code>convert_cli.py</code> script path installed
-                  separately on your machine.
+                  {isNativeSelected ? (
+                    <>
+                      Point MarkdownConverter to <code>markdownconverter-ml.exe</code> (native Rust
+                      sidecar) installed separately on your machine. No Python needed.
+                    </>
+                  ) : (
+                    <>
+                      Point MarkdownConverter to <code>convert_cli.py</code> or a custom Python
+                      interpreter (<code>python.exe</code> / <code>python3</code>) for legacy
+                      Python engines.
+                    </>
+                  )}
                 </p>
                 <div className="input-row">
                   <input
                     type="text"
                     className="text-input"
-                    placeholder="Path to convert_cli.py or Python interpreter"
+                    placeholder={
+                      isNativeSelected
+                        ? "Path to markdownconverter-ml.exe"
+                        : "Path to convert_cli.py or Python interpreter"
+                    }
                     value={localPath}
                     disabled={busy}
                     onChange={(e) => setLocalPath(e.target.value)}
@@ -289,10 +356,10 @@ export function EnginePanel({
             </div>
           ) : (
             <div className="manage-builtin-note">
-              <strong>Built-in Rust core is active.</strong> It runs natively inside the app with
-              zero extra downloads. Select <em>Microsoft MarkItDown</em> or{" "}
-              <em>Docling (advanced)</em> above to install, configure a local path, or remove
-              optional engine caches.
+              <strong>Built-in Rust Core (Layout v2) is active.</strong> It runs natively inside the
+              app with zero extra downloads and zero Python. Select{" "}
+              <em>Native RapidOCR (Rust)</em> (~30 MB) or <em>Native Docling-ONNX (Rust)</em> (~720
+              MB) above for scanned PDFs and deep ML layout pipelines.
             </div>
           )}
 
@@ -302,12 +369,13 @@ export function EnginePanel({
                 <strong>Cache directory:</strong> {storageInfo.engineCacheDir}
               </div>
               <p className="storage-note">
-                <strong>Installer size vs. disk usage:</strong> The {storageInfo.installerTargetMb}{" "}
-                target applies to the core app installer only. Optional engines downloaded or cached
-                later use separate post-install disk space.{" "}
-                <strong>Strategies:</strong> <em>A</em> downloads engines on demand,{" "}
-                <em>B</em> links a separate local install, and <em>C</em> bundles everything in a
-                larger offline installer.
+                <strong>Installer size vs. disk usage:</strong> The core app targets{" "}
+                <strong>1.5–5 MB</strong> with zero bundled Python or ONNX weights. Optional native
+                sidecars (<code>rapidocr-rs</code>, <code>docling-rs</code>) or legacy Python
+                engines use separate post-install cache space. <strong>Strategies:</strong>{" "}
+                <em>A</em> downloads on demand, <em>B</em> links a separate local install (
+                <code>markdownconverter-ml.exe</code> or <code>convert_cli.py</code>), and{" "}
+                <em>C</em> bundles everything in a larger offline installer.
               </p>
             </div>
           )}

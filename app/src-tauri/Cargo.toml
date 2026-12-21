@@ -1,6 +1,6 @@
 [package]
 name = "markdown-converter"
-version = "0.2.0"
+version = "0.3.0"
 description = "Lightweight modular desktop document-to-Markdown converter"
 authors = ["MarkdownConverter Contributors"]
 edition = "2021"
@@ -29,7 +29,7 @@ walkdir = "2"
 zip = { version = "=2.5.0", default-features = false, features = ["deflate"] }
 quick-xml = "0.36"
 calamine = "0.26"
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+pdf_oxide = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls"], optional = true }
 
 [profile.release]

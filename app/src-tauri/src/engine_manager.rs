@@ -11,10 +11,17 @@ use zip::ZipArchive;
 use crate::converters;
 
 pub const ENGINE_RUST_CORE: &str = "rust-core";
+pub const ENGINE_RAPIDOCR_RS: &str = "rapidocr-rs";
+pub const ENGINE_DOCLING_RS: &str = "docling-rs";
 pub const ENGINE_MARKITDOWN: &str = "markitdown";
 pub const ENGINE_DOCLING: &str = "docling";
 
-const INSTALLER_TARGET_MB: &str = "5–10 MB";
+const INSTALLER_TARGET_MB: &str = "1.5–5 MB";
+
+#[cfg(target_os = "windows")]
+const NATIVE_SIDECAR_BIN: &str = "markdownconverter-ml.exe";
+#[cfg(not(target_os = "windows"))]
+const NATIVE_SIDECAR_BIN: &str = "markdownconverter-ml";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,19 +85,43 @@ pub struct ExternalConvertOutcome {
     pub details: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EngineRuntimeKind {
+    NativeSidecar,
+    LegacyPython,
+}
+
 struct EngineSpec {
     id: &'static str,
     name: &'static str,
     description: &'static str,
+    runtime: EngineRuntimeKind,
     estimated_size_mb: u32,
     supported_extensions: &'static [&'static str],
 }
 
 const EXTERNAL_ENGINES: &[EngineSpec] = &[
     EngineSpec {
+        id: ENGINE_RAPIDOCR_RS,
+        name: "Native RapidOCR (Rust)",
+        description: "Optional zero-Python Rust OCR sidecar for scanned PDFs and image documents (ONNX Runtime).",
+        runtime: EngineRuntimeKind::NativeSidecar,
+        estimated_size_mb: 30,
+        supported_extensions: &[".pdf", ".png", ".jpg", ".jpeg"],
+    },
+    EngineSpec {
+        id: ENGINE_DOCLING_RS,
+        name: "Native Docling-ONNX (Rust)",
+        description: "Optional zero-Python Rust sidecar combining Heron layout analysis, TableFormer tables, and RapidOCR.",
+        runtime: EngineRuntimeKind::NativeSidecar,
+        estimated_size_mb: 720,
+        supported_extensions: &[".pdf", ".png", ".jpg", ".jpeg"],
+    },
+    EngineSpec {
         id: ENGINE_MARKITDOWN,
-        name: "Microsoft MarkItDown",
-        description: "Optional Python engine matching legacy output with broad document support (PDF, Office, HTML, audio/email extras).",
+        name: "Microsoft MarkItDown (Python)",
+        description: "Optional legacy Python engine matching historical output with broad format extras.",
+        runtime: EngineRuntimeKind::LegacyPython,
         estimated_size_mb: 180,
         supported_extensions: &[
             ".pdf", ".docx", ".pptx", ".xlsx", ".xls", ".html", ".htm", ".csv", ".json", ".xml",
@@ -99,16 +130,28 @@ const EXTERNAL_ENGINES: &[EngineSpec] = &[
     },
     EngineSpec {
         id: ENGINE_DOCLING,
-        name: "Docling",
-        description: "Optional advanced layout & OCR document engine for complex PDFs, academic papers, and scanned documents.",
+        name: "Docling (Python)",
+        description: "Optional legacy Python layout & OCR engine for complex PDFs, academic papers, and scanned documents.",
+        runtime: EngineRuntimeKind::LegacyPython,
         estimated_size_mb: 1200,
         supported_extensions: &[".pdf", ".docx", ".pptx", ".xlsx", ".html", ".htm", ".png", ".jpg", ".tiff"],
     },
 ];
 
+fn engine_runtime_kind(engine_id: &str) -> Option<EngineRuntimeKind> {
+    EXTERNAL_ENGINES
+        .iter()
+        .find(|spec| spec.id == engine_id)
+        .map(|spec| spec.runtime)
+}
+
 pub fn validate_engine_id(engine_id: &str) -> Result<(), String> {
     match engine_id {
-        ENGINE_RUST_CORE | ENGINE_MARKITDOWN | ENGINE_DOCLING => Ok(()),
+        ENGINE_RUST_CORE
+        | ENGINE_RAPIDOCR_RS
+        | ENGINE_DOCLING_RS
+        | ENGINE_MARKITDOWN
+        | ENGINE_DOCLING => Ok(()),
         other => Err(format!("Unknown conversion engine: '{other}'")),
     }
 }
@@ -339,25 +382,124 @@ fn resolve_engine_runtime(
     Some((python, script, active_cache))
 }
 
+fn resolve_native_sidecar(app: &AppHandle, engine_id: &str) -> Option<(PathBuf, Option<PathBuf>)> {
+    let config = load_config(app);
+    let cache_dir = engine_cache_dir(app, engine_id).ok();
+
+    // 1. Custom path configured via Strategy B
+    if let Some(custom) = config.custom_paths.get(engine_id) {
+        let path = PathBuf::from(custom);
+        if path.is_file() {
+            let parent = path.parent().map(|p| p.to_path_buf());
+            return Some((path, parent));
+        }
+        if path.is_dir() {
+            let candidate = path.join(NATIVE_SIDECAR_BIN);
+            if candidate.is_file() {
+                return Some((candidate, Some(path)));
+            }
+        }
+    }
+
+    // 2. Cached engine dir (Strategy A)
+    if let Some(ref cdir) = cache_dir {
+        let candidate = cdir.join(NATIVE_SIDECAR_BIN);
+        if candidate.is_file() {
+            return Some((candidate, Some(cdir.clone())));
+        }
+    }
+
+    // 3. Resource dir / dev repo ml-engine/target/{release,debug}
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("ml-engine").join(NATIVE_SIDECAR_BIN));
+        candidates.push(res_dir.join(NATIVE_SIDECAR_BIN));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cursor = exe.parent();
+        for _ in 0..6 {
+            if let Some(dir) = cursor {
+                candidates.push(
+                    dir.join("ml-engine")
+                        .join("target")
+                        .join("release")
+                        .join(NATIVE_SIDECAR_BIN),
+                );
+                candidates.push(
+                    dir.join("ml-engine")
+                        .join("target")
+                        .join("debug")
+                        .join(NATIVE_SIDECAR_BIN),
+                );
+                candidates.push(dir.join(NATIVE_SIDECAR_BIN));
+                cursor = dir.parent();
+            } else {
+                break;
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let mut cursor = Some(cwd.as_path());
+        for _ in 0..4 {
+            if let Some(dir) = cursor {
+                candidates.push(
+                    dir.join("ml-engine")
+                        .join("target")
+                        .join("release")
+                        .join(NATIVE_SIDECAR_BIN),
+                );
+                candidates.push(
+                    dir.join("ml-engine")
+                        .join("target")
+                        .join("debug")
+                        .join(NATIVE_SIDECAR_BIN),
+                );
+                cursor = dir.parent();
+            } else {
+                break;
+            }
+        }
+    }
+
+    let found = candidates.into_iter().find(|p| p.is_file())?;
+    let active_cache = cache_dir.filter(|d| d.is_dir()).or_else(|| found.parent().map(|p| p.to_path_buf()));
+    Some((found, active_cache))
+}
+
 fn check_external_engine(
     app: &AppHandle,
     engine_id: &str,
 ) -> (bool, Option<String>, Option<String>, Option<String>) {
-    let Some((python, script, cache_path)) = resolve_engine_runtime(app, engine_id) else {
-        return (
-            false,
-            None,
-            None,
-            Some("Python runtime or engine/convert_cli.py not found.".to_string()),
-        );
+    let is_native = engine_runtime_kind(engine_id) == Some(EngineRuntimeKind::NativeSidecar);
+    let (mut cmd, cache_path) = if is_native {
+        let Some((bin, cache_path)) = resolve_native_sidecar(app, engine_id) else {
+            return (
+                false,
+                None,
+                None,
+                Some(format!("{NATIVE_SIDECAR_BIN} sidecar not installed.")),
+            );
+        };
+        let mut c = Command::new(&bin);
+        c.arg("--check").arg("--engine").arg(engine_id);
+        (c, cache_path)
+    } else {
+        let Some((python, script, cache_path)) = resolve_engine_runtime(app, engine_id) else {
+            return (
+                false,
+                None,
+                None,
+                Some("Python runtime or engine/convert_cli.py not found.".to_string()),
+            );
+        };
+        let mut c = Command::new(&python.program);
+        c.args(&python.prefix_args)
+            .arg(&script)
+            .arg("--check")
+            .arg("--engine")
+            .arg(engine_id);
+        (c, cache_path)
     };
-
-    let mut cmd = Command::new(&python.program);
-    cmd.args(&python.prefix_args)
-        .arg(&script)
-        .arg("--check")
-        .arg("--engine")
-        .arg(engine_id);
     configure_hidden_window(&mut cmd);
 
     let output = match cmd.output() {
@@ -384,7 +526,7 @@ fn check_external_engine(
             false,
             None,
             cache_path.map(|p| p.to_string_lossy().into_owned()),
-            Some(format!("Invalid JSON from convert_cli.py --check: {e}")),
+            Some(format!("Invalid JSON from {engine_id} --check: {e}")),
         ),
     }
 }
@@ -394,8 +536,8 @@ pub fn list_engines(app: &AppHandle) -> Vec<EngineInfo> {
 
     engines.push(EngineInfo {
         id: ENGINE_RUST_CORE.to_string(),
-        name: "Built-in Rust Core".to_string(),
-        description: "Zero-download built-in engine for TXT, CSV, TSV, JSON, XML, HTML, DOCX, XLSX, PPTX, and text-based PDFs.".to_string(),
+        name: "Built-in Rust Core (Layout v2)".to_string(),
+        description: "Zero-Python built-in engine with layout-aware PDF (pdf_oxide), enhanced DOCX/PPTX/XLSX, HTML tables, and code/text formats.".to_string(),
         installed: true,
         built_in: true,
         estimated_size_mb: 0,
@@ -440,21 +582,38 @@ pub fn run_external_conversion(
     source: &Path,
     destination: &Path,
 ) -> Result<ExternalConvertOutcome, String> {
-    let Some((python, script, _)) = resolve_engine_runtime(app, engine_id) else {
-        return Err(format!(
-            "Engine '{engine_id}' is not available (Python runtime or convert_cli.py not found)."
-        ));
+    let is_native = engine_runtime_kind(engine_id) == Some(EngineRuntimeKind::NativeSidecar);
+    let mut cmd = if is_native {
+        let Some((bin, _)) = resolve_native_sidecar(app, engine_id) else {
+            return Err(format!(
+                "Native sidecar engine '{engine_id}' is not installed ({NATIVE_SIDECAR_BIN} not found)."
+            ));
+        };
+        let mut c = Command::new(&bin);
+        c.arg("--engine")
+            .arg(engine_id)
+            .arg("--input")
+            .arg(source)
+            .arg("--output")
+            .arg(destination);
+        c
+    } else {
+        let Some((python, script, _)) = resolve_engine_runtime(app, engine_id) else {
+            return Err(format!(
+                "Engine '{engine_id}' is not available (Python runtime or convert_cli.py not found)."
+            ));
+        };
+        let mut c = Command::new(&python.program);
+        c.args(&python.prefix_args)
+            .arg(&script)
+            .arg("--engine")
+            .arg(engine_id)
+            .arg("--input")
+            .arg(source)
+            .arg("--output")
+            .arg(destination);
+        c
     };
-
-    let mut cmd = Command::new(&python.program);
-    cmd.args(&python.prefix_args)
-        .arg(&script)
-        .arg("--engine")
-        .arg(engine_id)
-        .arg("--input")
-        .arg(source)
-        .arg("--output")
-        .arg(destination);
     configure_hidden_window(&mut cmd);
 
     let output = cmd
@@ -676,21 +835,23 @@ pub async fn install_engine(
         return Ok(info);
     }
 
-    // No URL or local path provided: check whether already installed on system Python.
-    emit_progress(app, &engine_id, "verifying", 50, "Checking local Python environment...");
+    // No URL or local path provided: check whether already installed locally.
+    emit_progress(app, &engine_id, "verifying", 50, "Checking local engine environment...");
     let (installed, _ver, _cache, check_err) = check_external_engine(app, &engine_id);
     if installed {
-        emit_progress(app, &engine_id, "done", 100, "Engine detected via local Python.");
+        emit_progress(app, &engine_id, "done", 100, "Engine detected locally.");
         return get_engine_info(app, &engine_id);
     }
 
     let hint = match engine_id.as_str() {
-        ENGINE_MARKITDOWN => "pip install \"markitdown[pdf,docx,pptx,xlsx]\"",
-        ENGINE_DOCLING => "pip install docling",
-        _ => "pip install <engine>",
+        ENGINE_RAPIDOCR_RS => format!("Place {NATIVE_SIDECAR_BIN} and RapidOCR ONNX models locally via Strategy B"),
+        ENGINE_DOCLING_RS => format!("Place {NATIVE_SIDECAR_BIN} and Docling-ONNX models locally via Strategy B"),
+        ENGINE_MARKITDOWN => "pip install \"markitdown[pdf,docx,pptx,xlsx]\"".to_string(),
+        ENGINE_DOCLING => "pip install docling".to_string(),
+        _ => "Install engine package".to_string(),
     };
     let msg = format!(
-        "No download URL configured for '{engine_id}'. Provide a bundle URL, select a local archive/script, or install via Python ({hint}). {}",
+        "No download URL configured for '{engine_id}'. Provide a bundle URL, select a local archive/executable ({hint}). {}",
         check_err.unwrap_or_default()
     )
     .trim()

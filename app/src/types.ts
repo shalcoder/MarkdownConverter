@@ -1,4 +1,9 @@
-export type EngineId = "rust-core" | "markitdown" | "docling";
+export type EngineId =
+  | "rust-core"
+  | "rapidocr-rs"
+  | "docling-rs"
+  | "markitdown"
+  | "docling";
 
 export type ConversionStatus = "Converted" | "Skipped" | "Failed";
 
