@@ -13,9 +13,11 @@ import type {
   EngineProgressEvent,
   ExportReportParams,
   InstallEngineParams,
+  ReleaseAssetInfo,
   SetEnginePathParams,
   StartConversionParams,
   StorageInfo,
+  UpdateCheckResult,
 } from "./types";
 
 export function isTauriRuntime(): boolean {
@@ -558,4 +560,143 @@ export async function pickReportSavePath(
     ],
   });
   return selected ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Version & Auto-Update Helpers
+// ---------------------------------------------------------------------------
+
+const GITHUB_LATEST_RELEASE_URL =
+  "https://api.github.com/repos/shalcoder/MarkdownConverter/releases/latest";
+const FALLBACK_APP_VERSION = "0.2.0";
+
+function normalizeVersion(version: string): string {
+  return version.trim().replace(/^v/i, "");
+}
+
+function parseSemverParts(version: string): [number, number, number] {
+  const cleaned = normalizeVersion(version).split(/[+-]/)[0] ?? "";
+  const raw = cleaned.split(".");
+  const major = Number.parseInt(raw[0] ?? "0", 10);
+  const minor = Number.parseInt(raw[1] ?? "0", 10);
+  const patch = Number.parseInt(raw[2] ?? "0", 10);
+  return [
+    Number.isFinite(major) ? major : 0,
+    Number.isFinite(minor) ? minor : 0,
+    Number.isFinite(patch) ? patch : 0,
+  ];
+}
+
+export function isNewerVersion(latest: string, current: string): boolean {
+  const [lMaj, lMin, lPat] = parseSemverParts(latest);
+  const [cMaj, cMin, cPat] = parseSemverParts(current);
+  if (lMaj !== cMaj) return lMaj > cMaj;
+  if (lMin !== cMin) return lMin > cMin;
+  return lPat > cPat;
+}
+
+export async function getAppVersion(): Promise<string> {
+  if (!isTauriRuntime()) {
+    return FALLBACK_APP_VERSION;
+  }
+  return invoke<string>("get_app_version");
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  return invoke<void>("open_external_url", { url });
+}
+
+export async function downloadAndRunUpdate(
+  downloadUrl: string,
+  fileName: string
+): Promise<string> {
+  if (!isTauriRuntime()) {
+    window.open(downloadUrl, "_blank", "noopener,noreferrer");
+    return fileName;
+  }
+  return invoke<string>("download_and_run_update", { downloadUrl, fileName });
+}
+
+interface GitHubReleaseAsset {
+  name?: unknown;
+  size?: unknown;
+  browser_download_url?: unknown;
+}
+
+interface GitHubReleasePayload {
+  tag_name?: unknown;
+  html_url?: unknown;
+  name?: unknown;
+  published_at?: unknown;
+  body?: unknown;
+  assets?: unknown;
+}
+
+function selectWindowsInstallerAsset(assets: unknown): ReleaseAssetInfo | null {
+  if (!Array.isArray(assets)) return null;
+  const parsed: ReleaseAssetInfo[] = [];
+  for (const item of assets) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item as GitHubReleaseAsset;
+    if (typeof raw.name !== "string" || typeof raw.browser_download_url !== "string") continue;
+    const sizeBytes = typeof raw.size === "number" && Number.isFinite(raw.size) ? raw.size : 0;
+    parsed.push({
+      name: raw.name,
+      sizeBytes,
+      downloadUrl: raw.browser_download_url,
+    });
+  }
+
+  const nsisSetup = parsed.find((a) => /-setup\.exe$/i.test(a.name));
+  if (nsisSetup) return nsisSetup;
+  const msi = parsed.find((a) => /\.msi$/i.test(a.name));
+  if (msi) return msi;
+  const exe = parsed.find((a) => /\.exe$/i.test(a.name));
+  return exe ?? null;
+}
+
+export async function checkForUpdates(currentVersion: string): Promise<UpdateCheckResult> {
+  let response: Response;
+  try {
+    response = await fetch(GITHUB_LATEST_RELEASE_URL, {
+      headers: {
+        Accept: "application/vnd.github+json",
+      },
+    });
+  } catch (err) {
+    throw new Error(`Could not reach GitHub Releases: ${extractErrorMessage(err)}`);
+  }
+
+  if (response.status === 404) {
+    throw new Error("No published releases found yet.");
+  }
+  if (response.status === 403 || response.status === 429) {
+    throw new Error("GitHub API rate limit reached. Try again later.");
+  }
+  if (!response.ok) {
+    throw new Error(`Update check failed (HTTP ${response.status}).`);
+  }
+
+  const data = (await response.json()) as GitHubReleasePayload;
+  const rawTag = typeof data.tag_name === "string" ? data.tag_name : "";
+  const latestVersion = normalizeVersion(rawTag || currentVersion);
+  const releaseUrl =
+    typeof data.html_url === "string" && data.html_url.startsWith("https://")
+      ? data.html_url
+      : "https://github.com/shalcoder/MarkdownConverter/releases/latest";
+
+  return {
+    currentVersion: normalizeVersion(currentVersion),
+    latestVersion,
+    updateAvailable: Boolean(rawTag) && isNewerVersion(latestVersion, currentVersion),
+    releaseUrl,
+    releaseName: typeof data.name === "string" && data.name.trim() ? data.name : `v${latestVersion}`,
+    publishedAt: typeof data.published_at === "string" ? data.published_at : "",
+    body: typeof data.body === "string" ? data.body : "",
+    installerAsset: selectWindowsInstallerAsset(data.assets),
+  };
 }

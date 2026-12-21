@@ -1,6 +1,7 @@
 mod converters;
 mod engine_manager;
 mod scanner;
+mod updater;
 
 use converters::WriteOutcome;
 use engine_manager::{EngineInfo, StorageInfo, ENGINE_RUST_CORE};
@@ -348,6 +349,28 @@ fn get_storage_info(app: AppHandle) -> Result<StorageInfo, String> {
     engine_manager::get_storage_info(&app)
 }
 
+#[tauri::command]
+fn get_app_version() -> String {
+    updater::get_app_version()
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    updater::open_external_url(&url)
+}
+
+#[tauri::command]
+async fn download_and_run_update(
+    download_url: String,
+    file_name: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        updater::download_and_run_update(&download_url, &file_name)
+    })
+    .await
+    .map_err(|e| format!("Update worker failed: {e}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -361,6 +384,9 @@ pub fn run() {
             start_conversion,
             export_report,
             get_storage_info,
+            get_app_version,
+            open_external_url,
+            download_and_run_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MarkdownConverter");

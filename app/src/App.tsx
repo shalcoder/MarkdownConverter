@@ -2,9 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EnginePanel } from "./components/EnginePanel";
 import { ResultsTable } from "./components/ResultsTable";
 import {
+  checkForUpdates,
+  downloadAndRunUpdate,
   exportReport,
   extractErrorMessage,
   formatBytes,
+  getAppVersion,
   getBaseName,
   getStorageInfo,
   installEngine,
@@ -15,6 +18,7 @@ import {
   onConversionResult,
   onDragDrop,
   onEngineProgress,
+  openExternalUrl,
   pickFiles,
   pickFolder,
   pickReportSavePath,
@@ -32,10 +36,12 @@ import type {
   EngineInfo,
   EngineProgressEvent,
   StorageInfo,
+  UpdateCheckResult,
 } from "./types";
 
 const FALLBACK_STORAGE_KEY = "markdownconverter.fallbackToRust";
 const ENGINE_STORAGE_KEY = "markdownconverter.selectedEngine";
+const AUTO_UPDATE_STORAGE_KEY = "markdownconverter.autoCheckUpdates";
 
 function loadInitialEngine(): EngineId {
   try {
@@ -59,6 +65,18 @@ function loadInitialFallback(): boolean {
   return true;
 }
 
+function loadInitialAutoUpdate(): boolean {
+  try {
+    const saved = localStorage.getItem(AUTO_UPDATE_STORAGE_KEY);
+    if (saved !== null) return saved === "true";
+  } catch {
+    // Ignore storage access errors.
+  }
+  return true;
+}
+
+type UpdateState = "idle" | "checking" | "up-to-date" | "available" | "error";
+
 export function App() {
   const isTauri = isTauriRuntime();
   const [inputs, setInputs] = useState<string[]>([]);
@@ -68,6 +86,14 @@ export function App() {
   const [fallbackToRust, setFallbackToRust] = useState<boolean>(loadInitialFallback);
   const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
   const [engineProgress, setEngineProgress] = useState<EngineProgressEvent | null>(null);
+
+  const [appVersion, setAppVersion] = useState<string>("0.2.0");
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(loadInitialAutoUpdate);
+  const [updateState, setUpdateState] = useState<UpdateState>("idle");
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
 
   const [results, setResults] = useState<ConversionResult[]>([]);
   const [progress, setProgress] = useState<ConversionProgressEvent>({
@@ -87,6 +113,7 @@ export function App() {
   inputsRef.current = inputs;
   const convertingRef = useRef(false);
   convertingRef.current = converting;
+  const autoCheckedRef = useRef(false);
 
   const busy = converting || managingEngine;
 
@@ -132,6 +159,49 @@ export function App() {
       setNotice({ kind: "error", text: `Could not load engines: ${extractErrorMessage(err)}` });
     });
   }, [refreshEngineState]);
+
+  const runUpdateCheck = useCallback(async (versionToCheck: string, silent: boolean) => {
+    setUpdateState("checking");
+    setUpdateError(null);
+    try {
+      const result = await checkForUpdates(versionToCheck);
+      setUpdateInfo(result);
+      if (result.updateAvailable) {
+        setUpdateState("available");
+        setUpdateBannerDismissed(false);
+      } else {
+        setUpdateState("up-to-date");
+      }
+    } catch (err) {
+      const msg = extractErrorMessage(err);
+      setUpdateError(msg);
+      setUpdateState(silent ? "idle" : "error");
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const shouldAutoCheck = autoCheckUpdates && !autoCheckedRef.current;
+    getAppVersion()
+      .then((version) => {
+        if (!active) return;
+        const normalized = version.trim().replace(/^v/i, "") || "0.2.0";
+        setAppVersion(normalized);
+        document.title = `MarkdownConverter v${normalized}`;
+        if (shouldAutoCheck) {
+          autoCheckedRef.current = true;
+          void runUpdateCheck(normalized, true);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        document.title = "MarkdownConverter v0.2.0";
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runUpdateCheck]);
 
   useEffect(() => {
     let active = true;
@@ -209,6 +279,60 @@ export function App() {
       localStorage.setItem(FALLBACK_STORAGE_KEY, String(value));
     } catch {
       // Ignore storage errors.
+    }
+  };
+
+  const handleToggleAutoUpdate = (value: boolean) => {
+    setAutoCheckUpdates(value);
+    try {
+      localStorage.setItem(AUTO_UPDATE_STORAGE_KEY, String(value));
+    } catch {
+      // Ignore storage errors.
+    }
+  };
+
+  const handleCheckForUpdates = async () => {
+    await runUpdateCheck(appVersion, false);
+  };
+
+  const handleDownloadAndInstallUpdate = async () => {
+    if (!updateInfo) return;
+    if (!isTauri || !updateInfo.installerAsset) {
+      try {
+        await openExternalUrl(updateInfo.releaseUrl);
+      } catch (err) {
+        setNotice({ kind: "error", text: `Could not open release page: ${extractErrorMessage(err)}` });
+      }
+      return;
+    }
+
+    setDownloadingUpdate(true);
+    setNotice(null);
+    try {
+      const savedPath = await downloadAndRunUpdate(
+        updateInfo.installerAsset.downloadUrl,
+        updateInfo.installerAsset.name
+      );
+      setNotice({
+        kind: "info",
+        text: `Downloaded update to ${savedPath} and launched installer.`,
+      });
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: `Update download failed: ${extractErrorMessage(err)}`,
+      });
+    } finally {
+      setDownloadingUpdate(false);
+    }
+  };
+
+  const handleOpenReleaseNotes = async () => {
+    if (!updateInfo) return;
+    try {
+      await openExternalUrl(updateInfo.releaseUrl);
+    } catch (err) {
+      setNotice({ kind: "error", text: `Could not open release notes: ${extractErrorMessage(err)}` });
     }
   };
 
@@ -429,27 +553,106 @@ export function App() {
             </svg>
           </div>
           <div>
-            <h1 className="app-title">MarkdownConverter</h1>
+            <div className="title-row">
+              <h1 className="app-title">MarkdownConverter</h1>
+              <span className="version-badge" title={`MarkdownConverter version ${appVersion}`}>
+                v{appVersion}
+              </span>
+            </div>
             <p className="app-subtitle">Turn documents into Markdown, in batches.</p>
           </div>
         </div>
 
-        <div className="header-badges">
-          {!isTauri && (
-            <span
-              className="preview-badge"
-              title="Running outside the Tauri desktop shell with simulated data"
+        <div className="header-controls">
+          <div className="header-badges">
+            {!isTauri && (
+              <span
+                className="preview-badge"
+                title="Running outside the Tauri desktop shell with simulated data"
+              >
+                Browser preview
+              </span>
+            )}
+            {activeEngine && (
+              <span className="meta-pill">
+                Engine: {activeEngine.name}
+              </span>
+            )}
+          </div>
+
+          <div className="update-controls">
+            <label className="checkbox-row update-toggle">
+              <input
+                type="checkbox"
+                checked={autoCheckUpdates}
+                onChange={(e) => handleToggleAutoUpdate(e.target.checked)}
+              />
+              <span>Auto-update check</span>
+            </label>
+            <button
+              type="button"
+              className="btn btn-compact"
+              disabled={updateState === "checking"}
+              title={updateError ?? undefined}
+              onClick={() => void handleCheckForUpdates()}
             >
-              Browser preview
-            </span>
-          )}
-          {activeEngine && (
-            <span className="meta-pill">
-              Engine: {activeEngine.name}
-            </span>
-          )}
+              {updateState === "checking"
+                ? "Checking…"
+                : updateState === "up-to-date"
+                  ? "Up to date"
+                  : updateState === "available"
+                    ? "Update available"
+                    : updateState === "error"
+                      ? "Check failed"
+                      : "Check for updates"}
+            </button>
+          </div>
         </div>
       </header>
+
+      {updateInfo && updateInfo.updateAvailable && !updateBannerDismissed && (
+        <div className="update-banner" role="status">
+          <div className="update-banner-text">
+            <strong>Update available:</strong> v{updateInfo.currentVersion} → v
+            {updateInfo.latestVersion}
+            {updateInfo.installerAsset && updateInfo.installerAsset.sizeBytes > 0 && (
+              <span className="muted">
+                {" "}
+                ({formatBytes(updateInfo.installerAsset.sizeBytes)})
+              </span>
+            )}
+          </div>
+          <div className="update-banner-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-compact"
+              disabled={downloadingUpdate}
+              onClick={() => void handleDownloadAndInstallUpdate()}
+            >
+              {downloadingUpdate
+                ? "Downloading…"
+                : isTauri && updateInfo.installerAsset
+                  ? "Download & install"
+                  : "Open release"}
+            </button>
+            <button
+              type="button"
+              className="btn-link"
+              onClick={() => void handleOpenReleaseNotes()}
+            >
+              Release notes
+            </button>
+            <button
+              type="button"
+              className="notice-close"
+              aria-label="Dismiss update banner"
+              onClick={() => setUpdateBannerDismissed(true)}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
 
       {notice && (
         <div
@@ -582,8 +785,9 @@ export function App() {
       <ResultsTable results={results} busy={busy} onExportReport={handleExportReport} />
 
       <footer className="app-footer">
-        Modular conversion shell · folder inputs create <code>*_Markdown</code>; loose files go to{" "}
-        <code>Markdown_Output</code>. Existing <code>.md</code> files are never overwritten.
+        MarkdownConverter v{appVersion} · Modular conversion shell · folder inputs create{" "}
+        <code>*_Markdown</code>; loose files go to <code>Markdown_Output</code>. Existing{" "}
+        <code>.md</code> files are never overwritten.
       </footer>
 
       {dragActive && (

@@ -86,3 +86,20 @@ export interface DragDropPayload {
   type: "enter" | "over" | "drop" | "leave";
   paths: string[];
 }
+
+export interface ReleaseAssetInfo {
+  name: string;
+  sizeBytes: number;
+  downloadUrl: string;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseUrl: string;
+  releaseName: string;
+  publishedAt: string;
+  body: string;
+  installerAsset: ReleaseAssetInfo | null;
+}
