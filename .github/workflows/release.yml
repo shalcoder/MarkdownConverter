@@ -30,6 +30,6 @@ jobs:
           if (-not $compiler) { $compilerPath = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' } else { $compilerPath = $compiler.Source }
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
           & $compilerPath "/DAppVersion=$version" installer\windows.iss
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/MarkdownConverter-Setup.exe
